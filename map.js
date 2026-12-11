@@ -110,7 +110,7 @@ export function updateMapMarkers(locations) {
 export function updateMapStats(stats) {
     const el = document.getElementById('map-stats');
     if (el && stats) {
-        el.textContent = `[NETWORK] ${stats.members} OFFICERS | ${stats.cities} CITIES | ${stats.countries} COUNTRIES`;
+        el.textContent = `[NETWORK] ${stats.members} MEMBERS | ${stats.cities} CITIES | ${stats.countries} COUNTRIES`;
     }
 }
 

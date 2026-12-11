@@ -1,5 +1,4 @@
 import { initMap, updateMapMarkers, updateMapStats } from './map.js';
-import { initWallet, sendEmailOTP, verifyOTP, loginWithGoogle, signOut, syncUserWithBackend, getWalletAddress } from './wallet.js';
 import {
     joinVoiceRoom, leaveVoiceRoom, toggleMuteState, getMuteState,
     onNewSpeaker, onSpeakerLeft, onPromotedToSpeaker, onDemotedToListener,
@@ -7,27 +6,47 @@ import {
 } from './voice.js';
 
 // Global state
-let currentStep = 1;
-let verificationData = {
-    dd214: null,
-    driverLicense: null,
-    rank: null,
-    name: null,
-    badges: [],
-    units: []
-};
-let webcamStream = null;
 let currentUser = null;
 let channelIdMap = {}; // Maps channel names to IDs
+let appConfig = { authMode: 'dev', features: { crypto: false } };
+let supabase = null;
+let devToken = null;
 
-// API Helper
+// ============ API ============
+
+async function authToken() {
+    if (appConfig.authMode === 'supabase' && supabase) {
+        const { data } = await supabase.auth.getSession();
+        return data.session?.access_token || null;
+    }
+    return devToken;
+}
+
+async function authHeaders() {
+    const token = await authToken();
+    return token ? { Authorization: `Bearer ${token}` } : {};
+}
+// voice.js uses this for its own requests
+window.getAuthHeaders = authHeaders;
+
 const API_BASE = '';
 async function api(endpoint, options = {}) {
     const res = await fetch(`${API_BASE}${endpoint}`, {
-        headers: { 'Content-Type': 'application/json', ...options.headers },
-        ...options
+        ...options,
+        headers: { 'Content-Type': 'application/json', ...(await authHeaders()), ...options.headers },
     });
-    return res.json();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+        const err = new Error(data.error || `Request failed (${res.status})`);
+        err.status = res.status;
+        err.data = data;
+        throw err;
+    }
+    return data;
+}
+
+function escapeHtml(value) {
+    return String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
 // Format currency
@@ -39,11 +58,26 @@ function formatLargeNumber(num) {
     return num.toLocaleString('en-US');
 }
 
-// Auth Functions
-let otpFlowId = null;
+// ============ SCREENS ============
+
+function showScreen(name) {
+    document.getElementById('auth-screen').classList.toggle('hidden', name !== 'auth');
+    document.getElementById('verification-screen').classList.toggle('hidden', name !== 'verify');
+    document.getElementById('main-app').classList.toggle('active', name === 'app');
+}
+
+function showVerifyPanel(panel) {
+    ['va-verify-panel', 'va-waitlist-panel'].forEach(id => {
+        document.getElementById(id).classList.toggle('hidden', id !== panel);
+    });
+}
+
+// ============ LOGIN (email code / Google via Supabase; dev login locally) ============
+
+let pendingEmail = null;
 
 function hideAllAuthForms() {
-    ['wallet-login-form', 'otp-form', 'login-form', 'signup-form'].forEach(id => {
+    ['wallet-login-form', 'otp-form'].forEach(id => {
         const el = document.getElementById(id);
         if (el) el.classList.add('hidden');
     });
@@ -54,230 +88,211 @@ function showWalletLogin() {
     document.getElementById('wallet-login-form').classList.remove('hidden');
 }
 
-function showLegacyLogin() {
-    hideAllAuthForms();
-    document.getElementById('login-form').classList.remove('hidden');
-}
-
-function showSignup() {
-    hideAllAuthForms();
-    document.getElementById('signup-form').classList.remove('hidden');
-}
-
-function showLogin() {
-    showLegacyLogin();
-}
-
-// CDP Wallet Login - Email OTP
 async function handleWalletLogin() {
-    const email = document.getElementById('wallet-email').value;
-    if (!email) return;
-
-    try {
-        const result = await sendEmailOTP(email);
-        otpFlowId = result.flowId;
-
-        hideAllAuthForms();
-        document.getElementById('otp-form').classList.remove('hidden');
-        document.getElementById('otp-email-display').textContent = email;
-        document.getElementById('otp-code').focus();
-    } catch (err) {
-        console.error('Email OTP failed:', err);
-        alert('Failed to send verification code. Please try again.');
+    const email = document.getElementById('wallet-email').value.trim().toLowerCase();
+    if (!email || !email.includes('@')) {
+        showTerminalAlert('ERROR: Enter a valid email address');
+        return;
     }
+
+    if (appConfig.authMode === 'dev') {
+        devToken = `dev:${email}`;
+        localStorage.setItem('oclub_dev_token', devToken);
+        await routeAfterLogin();
+        return;
+    }
+    if (appConfig.authMode !== 'supabase') {
+        showTerminalAlert('Sign-in is not configured on this server.');
+        return;
+    }
+
+    const { error } = await supabase.auth.signInWithOtp({
+        email,
+        options: { shouldCreateUser: true, emailRedirectTo: window.location.origin },
+    });
+    if (error) {
+        showTerminalAlert('ERROR: ' + error.message);
+        return;
+    }
+    pendingEmail = email;
+    hideAllAuthForms();
+    document.getElementById('otp-form').classList.remove('hidden');
+    document.getElementById('otp-email-display').textContent = email;
+    document.getElementById('otp-code').focus();
 }
 
-// CDP Wallet Login - Verify OTP
 async function handleVerifyOTP() {
-    const otp = document.getElementById('otp-code').value;
-    if (!otp || !otpFlowId) return;
-
-    try {
-        const result = await verifyOTP(otpFlowId, otp);
-
-        // Sync with our backend
-        const syncResult = await syncUserWithBackend({
-            cdpUserId: result.user.cdpUserId,
-            email: result.user.email,
-            walletAddress: result.user.walletAddress,
-        });
-
-        if (syncResult.success) {
-            currentUser = syncResult.user;
-            localStorage.setItem('vetnet_session', JSON.stringify({
-                userId: currentUser.id,
-                username: currentUser.username,
-                walletAddress: result.user.walletAddress,
-            }));
-
-            if (syncResult.requiresVerification) {
-                // New user - go to DD-214 verification
-                document.getElementById('auth-screen').classList.add('hidden');
-                document.getElementById('verification-screen').classList.remove('hidden');
-            } else {
-                // Existing verified user - go to main app
-                document.getElementById('auth-screen').classList.add('hidden');
-                document.getElementById('main-app').classList.remove('hidden');
-                await loadAllData();
-            }
-        }
-    } catch (err) {
-        console.error('OTP verification failed:', err);
-        alert('Invalid code. Please try again.');
+    const token = document.getElementById('otp-code').value.trim();
+    if (!token || !pendingEmail) return;
+    const { error } = await supabase.auth.verifyOtp({ email: pendingEmail, token, type: 'email' });
+    if (error) {
+        showTerminalAlert('Invalid or expired code. Try again.');
+        return;
     }
+    await routeAfterLogin();
 }
 
-// CDP Wallet Login - Google OAuth
 async function handleGoogleLogin() {
-    try {
-        await loginWithGoogle();
-        // Page will redirect to Google, then back
-    } catch (err) {
-        console.error('Google login failed:', err);
-        alert('Google login failed. Please try again.');
+    if (appConfig.authMode !== 'supabase') {
+        showTerminalAlert(appConfig.authMode === 'dev'
+            ? 'Google sign-in needs Supabase. Locally, use the email field.'
+            : 'Sign-in is not configured on this server.');
+        return;
     }
+    const { error } = await supabase.auth.signInWithOAuth({
+        provider: 'google',
+        options: { redirectTo: window.location.origin },
+    });
+    if (error) showTerminalAlert('ERROR: ' + error.message);
 }
 
-async function handleLogin() {
-    const username = document.getElementById('login-username').value;
-    const password = document.getElementById('login-password').value;
-
-    if (username && password) {
-        try {
-            const result = await api('/api/auth/login', {
-                method: 'POST',
-                body: JSON.stringify({ username, password })
-            });
-
-            if (result.success) {
-                currentUser = result.user;
-
-                // Save session to localStorage for persistence
-                localStorage.setItem('vetnet_session', JSON.stringify({
-                    userId: currentUser.id,
-                    username: currentUser.username
-                }));
-
-                document.getElementById('auth-screen').classList.add('hidden');
-                document.getElementById('main-app').classList.add('active');
-                document.getElementById('current-user').textContent = currentUser.username;
-
-                // Load all data
-                await loadAllData();
-            }
-        } catch (err) {
-            console.error('Login error:', err);
-            // Don't show error for spoofed login - just log it
+// After sign-in: verified members enter, everyone else verifies with VA or waits.
+async function routeAfterLogin() {
+    let me;
+    try {
+        me = await api('/api/me');
+    } catch (err) {
+        if (err.status === 401) {
+            devToken = null;
+            localStorage.removeItem('oclub_dev_token');
+            showScreen('auth');
+            showWalletLogin();
+            return;
         }
+        showTerminalAlert('ERROR: ' + err.message);
+        return;
+    }
+    currentUser = me;
+
+    const pendingInvite = sessionStorage.getItem('pendingInviteCode');
+    if (pendingInvite) {
+        sessionStorage.removeItem('pendingInviteCode');
+        api('/api/invites/use', { method: 'POST', body: JSON.stringify({ code: pendingInvite }) }).catch(() => {});
+    }
+
+    if (me.verification_status === 'verified') {
+        showScreen('app');
+        document.getElementById('current-user').textContent = me.username;
+        await loadAllData();
+        connectWebSocket();
+        return;
+    }
+
+    showScreen('verify');
+    if (me.verification_status === 'waitlist') {
+        const reasons = {
+            no_record: 'VA could not find a service record for your VA.gov account.',
+            no_service_history: 'VA confirmed your account but returned no service history.',
+        };
+        document.getElementById('waitlist-reason').textContent = reasons[me.waitlist_reason] || 'VA did not return a service record.';
+        showVerifyPanel('va-waitlist-panel');
     } else {
-        showTerminalAlert('ERROR: Please enter username and password');
+        showVerifyPanel('va-verify-panel');
     }
 }
 
-// Check for saved session on page load
-async function checkSavedSession() {
-    const saved = localStorage.getItem('vetnet_session');
-    if (saved) {
-        try {
-            const session = JSON.parse(saved);
-            // Re-authenticate with saved username
-            const result = await api('/api/auth/login', {
-                method: 'POST',
-                body: JSON.stringify({ username: session.username, password: 'auto' })
-            });
-
-            if (result.success) {
-                currentUser = result.user;
-                document.getElementById('auth-screen').classList.add('hidden');
-                document.getElementById('main-app').classList.add('active');
-                document.getElementById('current-user').textContent = currentUser.username;
-                await loadAllData();
-                return true;
-            }
-        } catch (err) {
-            console.error('Session restore failed:', err);
-            localStorage.removeItem('vetnet_session');
-        }
+async function startVaVerification() {
+    if (appConfig.vaMode === 'disabled') {
+        showTerminalAlert('VA verification is not available yet. Please check back soon.');
+        return;
     }
-    return false;
-}
-
-// Initialize CDP wallet and check for existing session on page load
-async function initApp() {
-    // Try CDP wallet init first (handles OAuth redirect returns)
     try {
-        const walletResult = await initWallet();
-        if (walletResult.signedIn && walletResult.user) {
-            // User returned from OAuth redirect or has active session
-            const syncResult = await syncUserWithBackend(walletResult.user);
-            if (syncResult.success) {
-                currentUser = syncResult.user;
-                document.getElementById('auth-screen').classList.add('hidden');
-                document.getElementById('main-app').classList.add('active');
-                document.getElementById('current-user').textContent = currentUser.username;
-                await loadAllData();
-                return;
-            }
-        }
+        const { url } = await api('/api/va/start', { method: 'POST' });
+        window.location.href = url;
     } catch (err) {
-        console.warn('[WALLET] CDP init skipped:', err.message);
+        showTerminalAlert('ERROR: ' + err.message);
+    }
+}
+
+// VA.gov sends people back to /?va=<result>
+function readVaResult() {
+    const params = new URLSearchParams(window.location.search);
+    const result = params.get('va');
+    if (!result) return null;
+    const reason = params.get('reason');
+    params.delete('va');
+    params.delete('reason');
+    const qs = params.toString();
+    window.history.replaceState({}, '', window.location.pathname + (qs ? `?${qs}` : ''));
+    return { result, reason };
+}
+
+function announceVaResult(va) {
+    if (!va) return;
+    const messages = {
+        verified: 'VA_VERIFICATION_COMPLETE. WELCOME TO THE CLUB.',
+        waitlist: 'VA returned no service record. You are on the waitlist.',
+        cancelled: 'VA sign-in was cancelled. Nothing was shared.',
+    };
+    const errors = {
+        already_linked: 'That VA account is already linked to another member account.',
+        expired: 'The verification link expired. Please start again.',
+        browser_mismatch: 'Finish VA verification in the same browser you started it in.',
+        va_unavailable: 'VA.gov could not be reached. Please try again shortly.',
+    };
+    if (va.result === 'error') {
+        showTerminalAlert('VERIFICATION_FAILED: ' + (errors[va.reason] || 'Please try again.'));
+    } else if (messages[va.result]) {
+        showToast(messages[va.result]);
+    }
+}
+
+async function initApp() {
+    const va = readVaResult();
+    try {
+        appConfig = await api('/api/config');
+    } catch {
+        showTerminalAlert('ERROR: Server unreachable');
+        return;
+    }
+    document.body.classList.toggle('no-crypto', !appConfig.features?.crypto);
+    if (appConfig.authMode === 'dev') {
+        document.getElementById('dev-auth-note').classList.remove('hidden');
     }
 
-    // Fallback to saved session (legacy login)
-    await checkSavedSession();
+    let signedIn = false;
+    if (appConfig.authMode === 'supabase') {
+        const { createClient } = await import('@supabase/supabase-js');
+        supabase = createClient(appConfig.supabaseUrl, appConfig.supabaseAnonKey);
+        const { data } = await supabase.auth.getSession(); // also completes magic-link / OAuth returns
+        signedIn = !!data.session;
+    } else if (appConfig.authMode === 'dev') {
+        devToken = localStorage.getItem('oclub_dev_token');
+        signedIn = !!devToken;
+    }
+
+    if (signedIn) {
+        await routeAfterLogin();
+    } else {
+        showScreen('auth');
+        showWalletLogin();
+    }
+    announceVaResult(va);
 }
 
 document.addEventListener('DOMContentLoaded', initApp);
 
-async function startVerification() {
-    const email = document.getElementById('signup-email').value;
-    const username = document.getElementById('signup-username').value;
-    const password = document.getElementById('signup-password').value;
-
-    if (email && username && password) {
-        // Start verification flow
-        document.getElementById('auth-screen').classList.add('hidden');
-        document.getElementById('verification-screen').classList.remove('hidden');
-        document.getElementById('current-user').textContent = username.toUpperCase();
-    } else {
-        showTerminalAlert('ERROR: Please fill in all fields');
-    }
-}
-
 async function logout() {
-    if (await showTerminalConfirm('Are you sure you want to logout?')) {
-        if (currentUser) {
-            await api('/api/auth/logout', {
-                method: 'POST',
-                body: JSON.stringify({ userId: currentUser.id })
-            });
-        }
-        currentUser = null;
-
-        // Clear saved session
-        localStorage.removeItem('vetnet_session');
-
-        document.getElementById('main-app').classList.remove('active');
-        document.getElementById('auth-screen').classList.remove('hidden');
-        document.getElementById('login-username').value = '';
-        document.getElementById('login-password').value = '';
-    }
+    if (!(await showTerminalConfirm('Are you sure you want to logout?'))) return;
+    try { await api('/api/me/logout', { method: 'POST' }); } catch { /* ignore */ }
+    if (supabase) await supabase.auth.signOut();
+    devToken = null;
+    localStorage.removeItem('oclub_dev_token');
+    currentUser = null;
+    if (ws) { wsReconnectAttempts = WS_MAX_RECONNECT_ATTEMPTS; ws.close(); }
+    showScreen('auth');
+    showWalletLogin();
 }
 
-// Load all data from APIs
+// Load all data from APIs. One failing panel should not blank the rest.
 async function loadAllData() {
-    await Promise.all([
-        loadNetworkStats(),
-        loadTreasury(),
-        loadLeaderboard(),
-        loadMembers(),
-        loadChannels(),
-        loadNets(),
-        loadNetsInOverview(),
-        loadUserProfile(),
-        loadNetworkMap(),
-        loadMultipliers()
-    ]);
+    const loaders = [
+        loadNetworkStats, loadMembers, loadChannels, loadNets,
+        loadNetsInOverview, loadUserProfile, loadNetworkMap,
+    ];
+    if (appConfig.features?.crypto) loaders.push(loadTreasury, loadLeaderboard, loadMultipliers);
+    const results = await Promise.allSettled(loaders.map(fn => fn()));
+    results.forEach((r, i) => { if (r.status === 'rejected') console.error(`${loaders[i].name} failed:`, r.reason); });
 }
 
 // Load world map with member locations
@@ -300,30 +315,23 @@ async function loadNetworkMap() {
 // Load network stats
 async function loadNetworkStats() {
     try {
-        const [stats, treasury] = await Promise.all([
-            api('/api/stats'),
-            api('/api/treasury'),
-        ]);
+        const stats = await api('/api/stats');
 
         const totalEl = document.getElementById('stat-total-members');
         if (totalEl) totalEl.textContent = formatLargeNumber(stats.total_members || 0);
 
         const activeEl = document.getElementById('stat-active');
-        if (activeEl) activeEl.textContent = formatLargeNumber(stats.active_nodes || stats.total_members || 0);
+        if (activeEl) activeEl.textContent = formatLargeNumber(stats.active_nodes || 0);
 
-        const treasuryEl = document.getElementById('stat-treasury');
-        if (treasuryEl) treasuryEl.textContent = formatCurrency(treasury.balance || 0);
+        const netsEl = document.getElementById('stat-live-nets');
+        if (netsEl) netsEl.textContent = formatLargeNumber(stats.live_nets || 0);
 
-        if (currentUser) {
-            const pointsEl = document.getElementById('stat-user-points');
-            if (pointsEl) pointsEl.textContent = formatLargeNumber(Math.floor((currentUser.stake_percentage || 0) * 1000));
+        const p = currentUser?.profile;
+        const rankEl = document.getElementById('stat-user-rank');
+        if (rankEl && p) rankEl.textContent = [p.rank_abbrev, p.branch_label].filter(Boolean).join(' · ').toUpperCase() || '--';
 
-            const rankEl = document.getElementById('stat-user-rank');
-            if (rankEl) rankEl.textContent = '#' + (currentUser.rank || '--');
-
-            const statusEl = document.getElementById('stat-membership-status');
-            if (statusEl) statusEl.textContent = 'VERIFIED';
-        }
+        const statusEl = document.getElementById('stat-membership-status');
+        if (statusEl) statusEl.textContent = currentUser?.verification_status === 'verified' ? 'VA_VERIFIED' : 'PENDING';
     } catch (err) {
         console.error('Failed to load network stats:', err);
     }
@@ -459,21 +467,25 @@ async function loadMultipliers() {
 // Load members
 async function loadMembers() {
     try {
-        const { members } = await api('/api/members?limit=20');
+        const { members } = await api('/api/members?limit=100');
         const container = document.getElementById('members-directory-rows');
         if (!container) return;
 
         container.innerHTML = '';
 
-        members.forEach((member, index) => {
+        members.forEach(member => {
+            const p = member.profile || {};
             const row = document.createElement('div');
             row.className = 'table-row';
-            const points = Math.floor((member.stake_percentage || 0) * 1000);
+            row.style.cursor = 'pointer';
+            row.onclick = () => showMemberProfile(member.id);
+            const tags = [p.combat ? 'COMBAT' : null, p.retired ? 'RETIRED' : null, p.currently_serving ? 'SERVING' : null]
+                .filter(Boolean).map(t => `<span class="member-tag">${t}</span>`).join(' ');
             row.innerHTML = `
-                <div class="table-cell rank">${String(index + 1).padStart(3, '0')}</div>
-                <div class="table-cell">${member.username}</div>
-                <div class="table-cell">${member.unit || 'N/A'}</div>
-                <div class="table-cell percentage">${formatLargeNumber(points)}</div>
+                <div class="table-cell rank">${escapeHtml(p.rank_abbrev || '--')}</div>
+                <div class="table-cell">${escapeHtml(member.username)}</div>
+                <div class="table-cell">${escapeHtml((p.branch_label || '--').toUpperCase())}</div>
+                <div class="table-cell">${escapeHtml(serviceYears(p))} ${tags}</div>
                 <div class="table-cell ${member.is_online ? 'error-text' : ''}" style="${!member.is_online ? 'color: #666;' : ''}">${member.is_online ? '●' : '○'}</div>
             `;
             container.appendChild(row);
@@ -484,8 +496,11 @@ async function loadMembers() {
 }
 
 // Load channels
+let channelsById = {};
+
 async function loadChannels() {
     const channels = await api('/api/channels');
+    channelsById = Object.fromEntries(channels.map(c => [c.id, c]));
     const chatList = document.querySelector('.chat-list');
 
     chatList.innerHTML = `
@@ -503,10 +518,10 @@ async function loadChannels() {
         const room = document.createElement('div');
         room.className = `chat-room${index === 0 ? ' active' : ''}`;
         room.onclick = () => switchChannel(channel.id, channel.name);
+        room.title = channel.audience_label;
         room.innerHTML = `
-            <span style="margin-right: 8px;">#</span>
-            <span>${channel.name}</span>
-            <span class="unread-count">${channel.unread_count || '--'}</span>
+            <span style="margin-right: 8px;">${channel.audience ? '🔒' : '#'}</span>
+            <span>${escapeHtml(channel.name)}</span>
         `;
         chatList.appendChild(room);
     });
@@ -528,8 +543,7 @@ async function loadChannels() {
         room.onclick = () => switchChannel(channel.id, displayName, true);
         room.innerHTML = `
             <span style="margin-right: 8px;">@</span>
-            <span>${displayName}</span>
-            <span class="unread-count">${channel.unread_count || '--'}</span>
+            <span>${escapeHtml(displayName)}</span>
         `;
         chatList.appendChild(room);
     });
@@ -567,7 +581,9 @@ async function loadMessages(channelId, channelName, isDM = false) {
     const chatHeader = document.getElementById('chat-header');
     const chatMessages = document.getElementById('chat-messages');
 
-    chatHeader.textContent = isDM ? `DM: ${channelName}` : `#${channelName} - ${messages.length} messages`;
+    const channelInfo = channelsById[channelId];
+    const audience = channelInfo?.audience ? ` · ${channelInfo.audience_label}` : '';
+    chatHeader.textContent = isDM ? `DM: ${channelName}` : `#${channelName}${audience}`;
     chatMessages.innerHTML = '';
 
     messages.forEach(msg => {
@@ -622,7 +638,7 @@ function appendMessage(msg, container) {
             <span class="timestamp">${timeStr}</span>
         </div>
         ${replyHTML}
-        <div>${msg.content || ''}</div>
+        <div>${escapeHtml(msg.content || '')}</div>
         ${imageHTML}
         <div class="message-reactions" id="reactions-${msg.id}"></div>
     `;
@@ -1057,6 +1073,7 @@ function openCreateChannelModal() {
     document.getElementById('create-channel-modal').classList.add('show');
     document.getElementById('new-channel-name').value = '';
     document.getElementById('channel-is-private').checked = false;
+    renderAudiencePicker('channel');
 }
 
 function closeCreateChannelModal(event) {
@@ -1077,14 +1094,14 @@ async function createChannel() {
     try {
         await api('/api/channels', {
             method: 'POST',
-            body: JSON.stringify({ userId: currentUser.id, name, isPrivate })
+            body: JSON.stringify({ name, isPrivate, audience: readAudience('channel') })
         });
 
         showToast('Channel created!');
         closeCreateChannelModal();
         await loadChannels();
     } catch (err) {
-        showToast('Error creating channel');
+        showTerminalAlert('ERROR: ' + err.message);
     }
 }
 
@@ -1124,9 +1141,9 @@ async function searchUsers() {
                 resultsDiv.innerHTML = '<div style="padding: 10px; color: #888;">No users found</div>';
             } else {
                 resultsDiv.innerHTML = users.map(user => `
-                    <div onclick="createDM(${user.id}, '${user.username}')" style="padding: 8px 10px; cursor: pointer; border-bottom: 1px solid #004d15; hover: background: rgba(0, 255, 65, 0.05);" onmouseover="this.style.background='rgba(0, 255, 65, 0.05)'" onmouseout="this.style.background='transparent'">
-                        <div style="font-weight: bold; color: #00ff41;">${user.username}</div>
-                        <div style="font-size: 9px; color: #888;">${user.rank_code} - ${user.unit || 'N/A'}</div>
+                    <div onclick="createDM(${Number(user.id)}, '${escapeHtml(user.username)}')" style="padding: 8px 10px; cursor: pointer; border-bottom: 1px solid #004d15;" onmouseover="this.style.background='rgba(0, 255, 65, 0.05)'" onmouseout="this.style.background='transparent'">
+                        <div style="font-weight: bold; color: #00ff41;">${escapeHtml(user.username)}</div>
+                        <div style="font-size: 9px; color: #888;">${escapeHtml([user.rank_abbrev, user.branch_label].filter(Boolean).join(' · ') || '--')}</div>
                     </div>
                 `).join('');
             }
@@ -1142,7 +1159,7 @@ async function createDM(targetUserId, targetUsername) {
     try {
         const dm = await api('/api/dms/create', {
             method: 'POST',
-            body: JSON.stringify({ userId: currentUser.id, targetUserId })
+            body: JSON.stringify({ targetUserId })
         });
 
         closeNewDMModal();
@@ -1158,38 +1175,145 @@ async function createDM(targetUserId, targetUsername) {
     }
 }
 
-// Load user profile
+// ============ SERVICE PROFILE (from VA) ============
+
+const COMPONENT_LABELS = { active: 'Active', reserve: 'Reserve', guard: 'National Guard' };
+const ERA_LABELS = { wwii: 'WWII', korea: 'Korea', vietnam: 'Vietnam', gulf_war: 'Gulf War', post_911: 'Post-9/11', peacetime: 'Peacetime' };
+const RANK_GROUP_LABELS = { officer: 'Officer', warrant: 'Warrant Officer', nco: 'NCO / Petty Officer', junior_enlisted: 'Junior Enlisted' };
+const DISCHARGE_LABELS = {
+    honorable: 'Honorable', general: 'General (Under Honorable Conditions)', other_than_honorable: 'Other Than Honorable',
+    bad_conduct: 'Bad Conduct', dishonorable: 'Dishonorable', honorable_for_va_purposes: 'Honorable for VA purposes',
+    dishonorable_for_va_purposes: 'Dishonorable for VA purposes', uncharacterized: 'Uncharacterized',
+    unknown: 'Unknown', still_serving: 'Still serving',
+};
+
+function serviceYears(p) {
+    if (!p?.service_start) return '--';
+    const start = p.service_start.slice(0, 4);
+    const end = p.currently_serving || !p.service_end ? 'PRESENT' : p.service_end.slice(0, 4);
+    return `${start}–${end}`;
+}
+
+function yesNo(v) { return v ? 'YES' : 'NO'; }
+
+function renderProfile(member, { isSelf }) {
+    const p = member.profile || {};
+    document.getElementById('profile-username').textContent = member.username;
+
+    const deployments = (p.deployments || []).map(d =>
+        `${d.country || d.location}${d.start ? ` (${d.start.slice(0, 4)})` : ''}`).join(', ') || 'NONE ON RECORD';
+
+    const rows = [
+        ['RANK', p.rank_title ? `${p.rank_abbrev} · ${p.rank_title} (${p.pay_grade})` : '--'],
+        ['RANK_GROUP', RANK_GROUP_LABELS[p.rank_group] || '--'],
+        ['BRANCH', (p.branches || []).length > 1
+            ? p.branches.map(b => b.replace('_', ' ')).join(', ').toUpperCase()
+            : (p.branch_label || '--').toUpperCase()],
+        ['COMPONENT', (p.components || []).map(c => COMPONENT_LABELS[c] || c).join(', ') || '--'],
+        ['SERVICE_YEARS', serviceYears(p)],
+        ['STATUS', p.currently_serving ? 'CURRENTLY SERVING' : (p.retired ? 'RETIRED' : 'SEPARATED')],
+        ['ERA', (p.eras || []).map(e => ERA_LABELS[e] || e).join(', ') || '--'],
+        ['COMBAT_VETERAN', yesNo(p.combat)],
+        ['DEPLOYMENTS', deployments],
+    ];
+    if (isSelf) {
+        rows.push(['CHARACTER_OF_SERVICE', `${DISCHARGE_LABELS[p.discharge_category] || '--'} 🔒`]);
+    }
+    rows.push(['MEMBER_SINCE', member.join_date || '--']);
+
+    document.getElementById('profile-info').innerHTML = rows.map(([label, value]) => `
+        <div class="profile-row">
+            <span class="stat-label">${label}:</span>
+            <span class="stat-value">${escapeHtml(value)}</span>
+        </div>`).join('');
+
+    const verified = p.verified_at ? new Date(p.verified_at).toISOString().slice(0, 10) : '--';
+    const source = p.source === 'mock' ? ' (MOCK VA DATA)' : '';
+    document.getElementById('profile-verification').innerHTML =
+        `VERIFICATION: VA.GOV SERVICE RECORD${source}<br/>VERIFIED_ON: ${escapeHtml(verified)}` +
+        (isSelf ? '<br/>🔒 = VISIBLE ONLY TO YOU. USED FOR CHANNEL ACCESS, NEVER SHOWN TO OTHERS.' : '');
+
+    document.getElementById('referral-section').classList.toggle('hidden', !isSelf);
+    document.getElementById('profile-reverify').classList.toggle('hidden', !isSelf);
+}
+
 async function loadUserProfile() {
     if (!currentUser) return;
-
-    const profile = await api(`/api/profile/${currentUser.id}`);
-    currentUser = { ...currentUser, ...profile };
-
-    document.getElementById('profile-username').textContent = profile.username;
-    document.getElementById('profile-rank').textContent = `${profile.rank_code} ${profile.rank_title}`;
-    document.getElementById('profile-unit').textContent = profile.unit?.replace(/_/g, ' ') || 'N/A';
-
-    // Update other profile fields
-    const profileRows = document.querySelectorAll('.profile-row .stat-value');
-    if (profileRows.length >= 8) {
-        profileRows[2].textContent = profile.mos || 'N/A';
-        profileRows[3].textContent = profile.service_years || 'N/A';
-        profileRows[4].textContent = profile.deployment_history || 'N/A';
-        profileRows[5].textContent = profile.clearance || 'N/A';
-        profileRows[6].textContent = profile.stake_percentage + '%';
-        profileRows[7].textContent = profile.join_date || 'N/A';
-    }
-
-    // Update badges
-    const badgesContainer = document.getElementById('profile-badges');
-    if (profile.badges && profile.badges.length > 0) {
-        badgesContainer.innerHTML = profile.badges.map(badge =>
-            `<div class="badge">${badge}</div>`
-        ).join('');
-    }
-
-    // Load referral data
+    currentUser = await api('/api/me');
+    renderProfile(currentUser, { isSelf: true });
     await loadReferralData();
+}
+
+async function showMemberProfile(memberId) {
+    try {
+        if (memberId === currentUser?.id) {
+            renderProfile(currentUser, { isSelf: true });
+        } else {
+            renderProfile(await api(`/api/members/${memberId}`), { isSelf: false });
+        }
+        document.getElementById('profile-popup').classList.add('show');
+    } catch (err) {
+        showToast('Could not load profile');
+    }
+}
+
+// ============ AUDIENCE PICKER (who can see a channel or net) ============
+
+const AUDIENCE_BRANCHES = [
+    ['army', 'Army'], ['navy', 'Navy'], ['air_force', 'Air Force'], ['marine_corps', 'Marine Corps'],
+    ['coast_guard', 'Coast Guard'], ['space_force', 'Space Force'],
+];
+
+function renderAudiencePicker(prefix) {
+    const el = document.getElementById(`${prefix}-audience`);
+    if (!el) return;
+    const p = currentUser?.profile || {};
+    const myBranches = p.branches || [];
+    const option = (value, label, allowed) => `<option value="${value}" ${allowed ? '' : 'disabled'}>${label}${allowed ? '' : ' (not you)'}</option>`;
+    el.innerHTML = `
+        <div class="form-group">
+            <label class="form-label">WHO_CAN_JOIN:</label>
+            <select class="form-input" id="${prefix}-aud-rank">
+                <option value="">All ranks</option>
+                ${option('officer,warrant', 'Officers + warrant officers', ['officer', 'warrant'].includes(p.rank_group))}
+                ${option('officer', 'Commissioned officers only', p.rank_group === 'officer')}
+                ${option('nco', 'NCOs / petty officers', p.rank_group === 'nco')}
+                ${option('nco,junior_enlisted', 'All enlisted', ['nco', 'junior_enlisted'].includes(p.rank_group))}
+            </select>
+        </div>
+        <div class="form-group">
+            <select class="form-input" id="${prefix}-aud-branch">
+                <option value="">All branches</option>
+                ${AUDIENCE_BRANCHES.map(([v, l]) => option(v, `${l} only`, myBranches.includes(v))).join('')}
+            </select>
+        </div>
+        <div class="form-group">
+            <select class="form-input" id="${prefix}-aud-component">
+                <option value="">Active, Guard and Reserve</option>
+                ${option('active', 'Active component only', (p.components || []).includes('active'))}
+                ${option('reserve,guard', 'Guard and Reserve only', (p.components || []).some(c => c === 'reserve' || c === 'guard'))}
+            </select>
+        </div>
+        <div class="audience-flags">
+            <label><input type="checkbox" id="${prefix}-aud-combat" ${p.combat ? '' : 'disabled'} /> Combat veterans</label>
+            <label><input type="checkbox" id="${prefix}-aud-retired" ${p.retired ? '' : 'disabled'} /> Retirees</label>
+            <label><input type="checkbox" id="${prefix}-aud-honorable" ${p.honorable ? '' : 'disabled'} /> Honorable discharge</label>
+        </div>
+        <div style="font-size: 9px; color: #666; margin-top: 6px;">You can only open rooms to groups you belong to.</div>
+    `;
+}
+
+function readAudience(prefix) {
+    const val = (id) => document.getElementById(`${prefix}-aud-${id}`)?.value || '';
+    const checked = (id) => !!document.getElementById(`${prefix}-aud-${id}`)?.checked;
+    const audience = {};
+    if (val('rank')) audience.rank_groups = val('rank').split(',');
+    if (val('branch')) audience.branches = [val('branch')];
+    if (val('component')) audience.components = val('component').split(',');
+    if (checked('combat')) audience.combat = true;
+    if (checked('retired')) audience.retired = true;
+    if (checked('honorable')) audience.honorable = true;
+    return Object.keys(audience).length ? audience : null;
 }
 
 // ============ REFERRAL SYSTEM ============
@@ -1337,13 +1461,13 @@ async function copyInviteCode() {
 async function shareInvite() {
     if (!currentInviteCode) return;
 
-    const shareText = `Join VETNET - the credentialed veterans network. Use my invite code: ${currentInviteCode}`;
+    const shareText = `Join The O Club - verified veterans only. Use my invite code: ${currentInviteCode}`;
     const shareUrl = window.location.origin + '?invite=' + currentInviteCode;
 
     if (navigator.share) {
         try {
             await navigator.share({
-                title: 'VETNET Invite',
+                title: 'The O Club invite',
                 text: shareText,
                 url: shareUrl
             });
@@ -1406,14 +1530,15 @@ document.addEventListener('DOMContentLoaded', checkVoiceEnabled);
 
 function connectWebSocket() {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const wsUrl = `${protocol}//${window.location.host}`;
+    const wsUrl = `${protocol}//${window.location.host}/ws`;
 
     console.log('Connecting to WebSocket:', wsUrl);
     ws = new WebSocket(wsUrl);
 
-    ws.onopen = () => {
+    ws.onopen = async () => {
         console.log('✓ WebSocket connected');
         wsReconnectAttempts = 0;
+        ws.send(JSON.stringify({ type: 'auth', token: await authToken() }));
 
         // If we're in a net, subscribe to updates
         if (currentNetId) {
@@ -1571,7 +1696,7 @@ function appendNetMessage(message) {
     messageDiv.innerHTML = `
         <span style="color: #ffaa00;">${message.username}</span>
         <span style="color: #666; font-size: 9px;">[${timeStr}]</span>
-        <div>${message.content}</div>
+        <div>${escapeHtml(message.content)}</div>
     `;
 
     chatContainer.appendChild(messageDiv);
@@ -1582,7 +1707,7 @@ function appendNetMessage(message) {
 }
 
 // Connect WebSocket on page load
-document.addEventListener('DOMContentLoaded', connectWebSocket);
+// Connected from routeAfterLogin() once the member is verified.
 
 // ============ VOICE (Cloudflare Calls) ============
 
@@ -1674,11 +1799,12 @@ async function loadNets() {
         }
 
         container.innerHTML = nets.map(net => `
-            <div class="net-item" onclick="joinNet(${net.id})">
+            <div class="net-item" onclick="joinNet(${Number(net.id)})">
                 <span class="net-item-live">●</span>
                 <div class="net-item-info">
-                    <div class="net-item-name">${net.name}</div>
-                    <div class="net-item-host">Host: ${net.host_username}</div>
+                    <div class="net-item-name">${escapeHtml(net.name)}</div>
+                    <div class="net-item-host">Host: ${escapeHtml(net.host_username)}</div>
+                    ${net.audience ? `<div class="audience-tag">🔒 ${escapeHtml(net.audience_label)}</div>` : ''}
                 </div>
                 <div class="net-item-stats">
                     <div class="net-item-count">${net.participant_count}</div>
@@ -1721,8 +1847,8 @@ async function loadNetsInOverview() {
                 stageItem.onclick = () => joinNet(net.id);
                 stageItem.innerHTML = `
                     <span class="live-indicator">●</span>
-                    <span>${net.name}</span>
-                    <span class="stage-listeners">${net.participant_count}</span>
+                    <span>${escapeHtml(net.name)}${net.audience ? ' 🔒' : ''}</span>
+                    <span class="stage-listeners">${Number(net.participant_count)}</span>
                 `;
                 stagesContainer.appendChild(stageItem);
             });
@@ -1746,6 +1872,7 @@ async function loadNetsInOverview() {
 // Show create net modal
 function showCreateNetModal() {
     document.getElementById('create-net-modal').classList.add('show');
+    renderAudiencePicker('net');
     document.getElementById('new-net-name').focus();
 }
 
@@ -1773,7 +1900,7 @@ async function createNet() {
     try {
         const net = await api('/api/nets', {
             method: 'POST',
-            body: JSON.stringify({ userId: currentUser.id, name, description })
+            body: JSON.stringify({ name, description, audience: readAudience('net') })
         });
 
         closeCreateNetModal();
@@ -1782,7 +1909,7 @@ async function createNet() {
         await loadNets();
         await loadNetsInOverview();
     } catch (err) {
-        showToast('Error creating net');
+        showTerminalAlert('ERROR: ' + err.message);
     }
 }
 
@@ -1817,7 +1944,7 @@ async function joinNet(netId) {
         netRefreshInterval = setInterval(loadNetRoom, 10000);
 
     } catch (err) {
-        showToast('Error joining net');
+        showToast(err.status === 403 ? err.message : 'Error joining net');
     }
 }
 
@@ -1947,7 +2074,7 @@ async function loadNetChat() {
                 <div class="message" style="margin-bottom: 8px;">
                     <span style="color: #ffaa00;">${msg.username}</span>
                     <span style="color: #666; font-size: 9px;">[${timeStr}]</span>
-                    <div>${msg.content}</div>
+                    <div>${escapeHtml(msg.content)}</div>
                 </div>
             `;
         }).join('');
@@ -2061,7 +2188,7 @@ async function demoteSpeaker(targetUserId) {
     try {
         await api(`/api/nets/${currentNetId}/demote-speaker`, {
             method: 'POST',
-            body: JSON.stringify({ userId: currentUser.id, targetUserId })
+            body: JSON.stringify({ targetUserId })
         });
         showToast('Speaker demoted to listener');
         await loadNetRoom();
@@ -2213,255 +2340,6 @@ document.addEventListener('DOMContentLoaded', function() {
     }
 });
 
-// Verification Flow Functions
-function goToStep(stepNumber) {
-    // Hide current step
-    document.querySelectorAll('.verification-step').forEach(step => {
-        step.classList.remove('active');
-    });
-
-    // Show new step
-    document.getElementById(`step-${stepNumber}`).classList.add('active');
-    currentStep = stepNumber;
-
-    // Update progress
-    const progress = (stepNumber / 4) * 100;
-    document.getElementById('verification-progress').textContent = `STEP ${stepNumber}/4`;
-    document.getElementById('progress-fill').style.width = `${progress}%`;
-    document.getElementById('progress-fill').textContent = `${progress}%`;
-
-    // Special handling for step 3 (face verification)
-    if (stepNumber === 3) {
-        setTimeout(() => {
-            document.getElementById('start-face-capture').classList.remove('hidden');
-        }, 500);
-    }
-}
-
-// Cancel verification flow and return to login
-async function cancelVerification() {
-    // Use custom modal with clearer button labels
-    const modal = document.getElementById('terminal-modal');
-    const messageDiv = document.getElementById('terminal-modal-message');
-    const buttonsDiv = document.getElementById('terminal-modal-buttons');
-
-    const confirmPromise = new Promise((resolve) => {
-        terminalModalResolve = resolve;
-        messageDiv.textContent = 'Exit verification process? Your progress will be lost.';
-        buttonsDiv.innerHTML = `
-            <button onclick="closeTerminalModal(false)" style="padding: 8px 20px; background: rgba(0, 255, 65, 0.1); border: 1px solid #00ff41; color: #00ff41; cursor: pointer; font-family: 'JetBrains Mono', monospace; font-size: 11px;">STAY</button>
-            <button onclick="closeTerminalModal(true)" style="padding: 8px 20px; background: rgba(255, 0, 0, 0.1); border: 1px solid #ff0000; color: #ff0000; cursor: pointer; font-family: 'JetBrains Mono', monospace; font-size: 11px;">EXIT</button>
-        `;
-        modal.style.display = 'flex';
-    });
-
-    const confirmed = await confirmPromise;
-    if (!confirmed) return;
-
-    // Reset to step 1
-    currentStep = 1;
-    document.querySelectorAll('.verification-step').forEach(step => {
-        step.classList.remove('active');
-    });
-    document.getElementById('step-1').classList.add('active');
-
-    // Reset progress
-    document.getElementById('verification-progress').textContent = 'STEP 1/4';
-    document.getElementById('progress-fill').style.width = '25%';
-    document.getElementById('progress-fill').textContent = '25%';
-
-    // Reset all verification data and UI state
-    verificationData = { rank: null, name: null, badges: [], units: [] };
-
-    // Reset file inputs
-    document.getElementById('dd214-file').value = '';
-    document.getElementById('license-file').value = '';
-
-    // Hide status displays
-    document.getElementById('dd214-status').classList.add('hidden');
-    document.getElementById('license-status').classList.add('hidden');
-
-    // Reset upload zones
-    document.getElementById('dd214-upload-zone').classList.remove('has-file');
-    document.getElementById('license-upload-zone').classList.remove('has-file');
-
-    // Hide continue buttons
-    document.getElementById('step-1-continue').classList.add('hidden');
-    document.getElementById('step-2-continue').classList.add('hidden');
-
-    // Stop any webcam stream if active
-    if (window.currentStream) {
-        window.currentStream.getTracks().forEach(track => track.stop());
-        window.currentStream = null;
-    }
-
-    // Hide verification screen and show auth screen
-    document.getElementById('verification-screen').classList.add('hidden');
-    document.getElementById('auth-screen').classList.remove('hidden');
-}
-
-// DD-214 Upload Handler
-function handleDD214Upload(event) {
-    const file = event.target.files[0];
-    if (!file) return;
-    
-    document.getElementById('dd214-upload-zone').classList.add('has-file');
-    document.getElementById('dd214-status').classList.remove('hidden');
-    
-    // Simulate OCR processing
-    setTimeout(() => {
-        document.getElementById('dd214-file-status').textContent = 'COMPLETE';
-        document.getElementById('dd214-file-status').className = 'status-success';
-        
-        setTimeout(() => {
-            document.getElementById('dd214-ocr-status').textContent = 'EXTRACTING...';
-            document.getElementById('dd214-ocr-status').className = 'status-pending';
-            
-            setTimeout(() => {
-                document.getElementById('dd214-ocr-status').textContent = 'COMPLETE';
-                document.getElementById('dd214-ocr-status').className = 'status-success';
-                
-                // Mock extracted data
-                verificationData.rank = 'O-3';
-                verificationData.name = 'JAMES MARTINEZ';
-                verificationData.badges = ['AIRBORNE', 'RANGER', 'CIB'];
-                verificationData.units = ['82ND_AIRBORNE'];
-                
-                document.getElementById('dd214-rank-status').textContent = 'O-3 CAPTAIN (OFFICER)';
-                document.getElementById('dd214-rank-status').className = 'status-success';
-                
-                setTimeout(() => {
-                    document.getElementById('dd214-discharge-status').textContent = 'HONORABLE';
-                    document.getElementById('dd214-discharge-status').className = 'status-success';
-                    
-                    document.getElementById('step-1-continue').classList.remove('hidden');
-                }, 800);
-            }, 1500);
-        }, 800);
-    }, 1000);
-}
-
-// Driver's License Upload Handler
-function handleDLUpload(event) {
-    const file = event.target.files[0];
-    if (!file) return;
-    
-    document.getElementById('dl-upload-zone').classList.add('has-file');
-    document.getElementById('dl-status').classList.remove('hidden');
-    
-    // Simulate processing
-    setTimeout(() => {
-        document.getElementById('dl-file-status').textContent = 'COMPLETE';
-        document.getElementById('dl-file-status').className = 'status-success';
-        
-        setTimeout(() => {
-            document.getElementById('dl-name-status').textContent = 'EXTRACTING...';
-            document.getElementById('dl-name-status').className = 'status-pending';
-            
-            setTimeout(() => {
-                document.getElementById('dl-name-status').textContent = 'JAMES R MARTINEZ';
-                document.getElementById('dl-name-status').className = 'status-success';
-                
-                setTimeout(() => {
-                    document.getElementById('dl-match-status').textContent = 'VERIFIED (98% MATCH)';
-                    document.getElementById('dl-match-status').className = 'status-success';
-                    
-                    setTimeout(() => {
-                        document.getElementById('dl-photo-status').textContent = 'COMPLETE';
-                        document.getElementById('dl-photo-status').className = 'status-success';
-                        
-                        document.getElementById('step-2-continue').classList.remove('hidden');
-                    }, 800);
-                }, 1000);
-            }, 1500);
-        }, 800);
-    }, 1000);
-}
-
-// Face Verification
-async function startFaceVerification() {
-    document.getElementById('start-face-capture').classList.add('hidden');
-    document.getElementById('face-status').classList.remove('hidden');
-    
-    try {
-        // Request camera access
-        webcamStream = await navigator.mediaDevices.getUserMedia({ video: true });
-        document.getElementById('webcam-video').srcObject = webcamStream;
-        
-        document.getElementById('face-camera-status').textContent = 'GRANTED';
-        document.getElementById('face-camera-status').className = 'status-success';
-        document.getElementById('liveness-instructions').textContent = 'POSITION YOUR FACE IN THE CENTER...';
-        document.getElementById('liveness-instructions').style.color = '#ffaa00';
-        
-        // Simulate face detection
-        setTimeout(() => {
-            document.getElementById('face-detect-status').textContent = 'FACE DETECTED';
-            document.getElementById('face-detect-status').className = 'status-success';
-            document.getElementById('liveness-instructions').textContent = 'PLEASE BLINK...';
-            
-            setTimeout(() => {
-                document.getElementById('face-liveness-status').textContent = 'BLINK DETECTED';
-                document.getElementById('face-liveness-status').className = 'status-success';
-                document.getElementById('liveness-instructions').textContent = 'TURN YOUR HEAD LEFT...';
-                
-                setTimeout(() => {
-                    document.getElementById('liveness-instructions').textContent = 'TURN YOUR HEAD RIGHT...';
-                    
-                    setTimeout(() => {
-                        document.getElementById('face-liveness-status').textContent = 'LIVENESS VERIFIED';
-                        document.getElementById('liveness-instructions').textContent = 'COMPARING WITH DRIVER\'S LICENSE...';
-                        
-                        setTimeout(() => {
-                            document.getElementById('face-match-status').textContent = 'MATCH CONFIRMED (94%)';
-                            document.getElementById('face-match-status').className = 'status-success';
-                            document.getElementById('liveness-instructions').textContent = 'VERIFICATION COMPLETE!';
-                            document.getElementById('liveness-instructions').style.color = '#00ff41';
-                            
-                            // Stop webcam
-                            if (webcamStream) {
-                                webcamStream.getTracks().forEach(track => track.stop());
-                            }
-                            
-                            document.getElementById('step-3-continue').classList.remove('hidden');
-                        }, 2000);
-                    }, 1500);
-                }, 1500);
-            }, 2000);
-        }, 2000);
-        
-    } catch (error) {
-        document.getElementById('face-camera-status').textContent = 'DENIED';
-        document.getElementById('face-camera-status').className = 'status-error';
-        document.getElementById('liveness-instructions').textContent = 'CAMERA ACCESS REQUIRED';
-        document.getElementById('liveness-instructions').style.color = '#ff0000';
-    }
-}
-
-// Complete Verification
-function completeVerification() {
-    // Update final display
-    document.getElementById('final-rank').textContent = verificationData.rank + ' CAPTAIN';
-    document.getElementById('final-badges').textContent = verificationData.badges.join(', ');
-    document.getElementById('final-units').textContent = verificationData.units.join(', ');
-    
-    // Transition to main app
-    setTimeout(() => {
-        document.getElementById('verification-screen').classList.add('hidden');
-        document.getElementById('main-app').classList.add('active');
-        
-        // Update profile with verified data
-        document.getElementById('profile-rank').textContent = verificationData.rank + ' CAPTAIN';
-        document.getElementById('profile-unit').textContent = verificationData.units[0].replace('_', ' ');
-        document.getElementById('user-leaderboard-unit').textContent = verificationData.units[0];
-        
-        // Update badges
-        const badgesHtml = verificationData.badges.map(badge => 
-            `<div class="badge">${badge}</div>`
-        ).join('');
-        document.getElementById('profile-badges').innerHTML = badgesHtml;
-    }, 1000);
-}
-
 // Main App Functions
 function showSection(sectionName) {
     const sections = document.querySelectorAll('.section');
@@ -2475,6 +2353,7 @@ function showSection(sectionName) {
 }
 
 function showProfile() {
+    if (currentUser) renderProfile(currentUser, { isSelf: true });
     document.getElementById('profile-popup').classList.add('show');
 }
 
@@ -2510,32 +2389,31 @@ document.addEventListener('DOMContentLoaded', function() {
 
 setInterval(function() {
     const now = new Date();
-    const timeStr = now.toISOString().substr(8, 2) + 'AUG25_' +
-                   now.toISOString().substr(11, 2) +
-                   now.toISOString().substr(14, 2) + 'Z';
+    const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+    const iso = now.toISOString();
+    const timeStr = iso.slice(8, 10) + months[now.getUTCMonth()] + iso.slice(2, 4) + '_' + iso.slice(11, 13) + iso.slice(14, 16) + 'Z';
 
     const systemInfo = document.querySelector('.system-info');
     if (systemInfo) {
-        systemInfo.innerHTML = `SYSTEM_STATUS: OPERATIONAL | PING: ${Math.floor(Math.random() * 30 + 20)}ms | LAST_SYNC: ${timeStr}`;
+        systemInfo.innerHTML = `SYSTEM_STATUS: OPERATIONAL | LAST_SYNC: ${timeStr}`;
     }
 }, 30000);
 
 // Expose functions to global scope for inline HTML event handlers
 Object.assign(window, {
-    cancelImage, cancelReply, cancelVerification,
+    cancelImage, cancelReply,
     closeCreateChannelModal, closeCreateNetModal, closeNetRoom,
     closeNewDMModal, closeProfile, closeTerminalModal,
-    completeVerification, contextMenuCopyText, contextMenuReact,
+    contextMenuCopyText, contextMenuReact,
     contextMenuReply, copyInviteCode, createChannel, createNet,
-    expandNet, generateInvite, goToStep, handleDLUpload,
-    handleImageSelect, handleLogin, joinNet, logout,
+    expandNet, generateInvite,
+    handleImageSelect, joinNet, logout,
     minimizeNet, searchUsers, sendMessage, sendNetMessage,
-    shareInvite, showCreateNetModal, showLogin, showProfile,
-    showSection, showSignup, startFaceVerification,
-    startVerification, switchChannel, toggleMute, leaveNet,
+    shareInvite, showCreateNetModal, showProfile, showMemberProfile,
+    showSection, switchChannel, toggleMute, leaveNet,
     endNet, requestToSpeak, approveSpeaker, denySpeaker, demoteSpeaker,
-    handleDD214Upload,
-    // CDP wallet auth
-    handleWalletLogin, handleVerifyOTP, handleGoogleLogin,
-    showWalletLogin, showLegacyLogin,
+    openCreateChannelModal, openNewDMModal, createDM,
+    // Sign-in and VA verification
+    handleWalletLogin, handleVerifyOTP, handleGoogleLogin, showWalletLogin,
+    startVaVerification,
 });

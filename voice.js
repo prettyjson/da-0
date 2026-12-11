@@ -672,10 +672,12 @@ function cleanup() {
 // ============ HELPERS ============
 
 async function apiCall(url, options = {}) {
+    const auth = window.getAuthHeaders ? await window.getAuthHeaders() : {};
     const res = await fetch(url, {
         ...options,
         headers: {
             'Content-Type': 'application/json',
+            ...auth,
             ...options.headers,
         },
     });

@@ -2,277 +2,204 @@ const Database = require('better-sqlite3');
 const fs = require('fs');
 const path = require('path');
 
-const DB_PATH = path.join(__dirname, 'vetnet.db');
+// On Railway, mount a volume and point DATABASE_PATH at it (e.g. /data/oclub.db).
+// Without that the file lives in the container and is wiped on every deploy.
+const DB_PATH = process.env.DATABASE_PATH || path.join(__dirname, 'vetnet.db');
+const isProduction = process.env.NODE_ENV === 'production';
+const SEED_DEMO = process.env.SEED_DEMO
+    ? process.env.SEED_DEMO === 'true'
+    : !isProduction;
 
-function initDatabase() {
-    const db = new Database(DB_PATH);
+let db = null;
 
-    // Enable foreign keys
-    db.pragma('foreign_keys = ON');
-
-    // Read and execute schema
-    const schema = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
-    db.exec(schema);
-
-    // Run migrations for existing databases
-    try {
-        // Add reply_to_id, attachment_url, attachment_type columns if they don't exist
-        const columns = db.prepare("PRAGMA table_info(messages)").all();
-        const columnNames = columns.map(col => col.name);
-
-        if (!columnNames.includes('reply_to_id')) {
-            db.exec('ALTER TABLE messages ADD COLUMN reply_to_id INTEGER DEFAULT NULL');
-            console.log('Added reply_to_id column to messages table');
-        }
-        if (!columnNames.includes('attachment_url')) {
-            db.exec('ALTER TABLE messages ADD COLUMN attachment_url TEXT DEFAULT NULL');
-            console.log('Added attachment_url column to messages table');
-        }
-        if (!columnNames.includes('attachment_type')) {
-            db.exec('ALTER TABLE messages ADD COLUMN attachment_type TEXT DEFAULT NULL');
-            console.log('Added attachment_type column to messages table');
-        }
-
-        // Create message_reactions table if it doesn't exist
-        const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='message_reactions'").all();
-        if (tables.length === 0) {
-            db.exec(`
-                CREATE TABLE IF NOT EXISTS message_reactions (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    message_id INTEGER NOT NULL,
-                    user_id INTEGER NOT NULL,
-                    emoji TEXT NOT NULL,
-                    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
-                    FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE,
-                    FOREIGN KEY (user_id) REFERENCES users(id),
-                    UNIQUE(message_id, user_id, emoji)
-                )
-            `);
-            console.log('Created message_reactions table');
-        }
-    } catch (err) {
-        console.error('Migration error:', err);
+function getDatabase() {
+    if (!db) {
+        fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+        db = new Database(DB_PATH);
+        db.pragma('journal_mode = WAL');
+        db.pragma('foreign_keys = ON');
     }
-
-    // Check if data already exists
-    const userCount = db.prepare('SELECT COUNT(*) as count FROM users').get();
-    if (userCount.count > 0) {
-        console.log('Database already seeded, skipping...');
-        return db;
-    }
-
-    console.log('Seeding database with mockup data...');
-
-    // Seed users from mockup
-    const insertUser = db.prepare(`
-        INSERT INTO users (username, email, rank_code, rank_title, unit, mos, service_years, deployment_history, clearance, stake_percentage, join_date, is_online, last_dividend)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    const users = [
-        { username: 'COL_HAYES_R', email: 'hayes.r@vetnet.mil', rank_code: 'O-6', rank_title: 'COLONEL', unit: '10TH_MTN', mos: '11A INFANTRY OFFICER', service_years: '1995-2020', deployment: 'IRAQ, AFGHANISTAN', clearance: 'TOP SECRET', stake: 8.7, join_date: '01JAN24', online: 1, dividend: 3721.45 },
-        { username: 'MAJ_CHEN_L', email: 'chen.l@vetnet.mil', rank_code: 'O-4', rank_title: 'MAJOR', unit: 'RANGER', mos: '11A INFANTRY OFFICER', service_years: '2005-2022', deployment: 'AFGHANISTAN', clearance: 'SECRET', stake: 7.2, join_date: '15JAN24', online: 1, dividend: 3079.23 },
-        { username: 'CSGT_RODRIGUEZ', email: 'rodriguez@vetnet.mil', rank_code: 'E-9', rank_title: 'COMMAND SERGEANT MAJOR', unit: 'MARSOC', mos: '0369 INFANTRY UNIT LEADER', service_years: '1998-2023', deployment: 'IRAQ, AFGHANISTAN, SYRIA', clearance: 'TOP SECRET', stake: 6.8, join_date: '20JAN24', online: 0, dividend: 2907.84 },
-        { username: 'LCDR_PATEL_K', email: 'patel.k@vetnet.mil', rank_code: 'O-4', rank_title: 'LIEUTENANT COMMANDER', unit: 'SEAL_7', mos: '1130 SPECIAL WARFARE', service_years: '2008-2023', deployment: 'CLASSIFIED', clearance: 'TOP SECRET/SCI', stake: 5.9, join_date: '01FEB24', online: 1, dividend: 2522.67 },
-        { username: 'CPT_WILLIAMS_M', email: 'williams.m@vetnet.mil', rank_code: 'O-3', rank_title: 'CAPTAIN', unit: '82ND_ABN', mos: '11A INFANTRY OFFICER', service_years: '2012-2022', deployment: 'AFGHANISTAN', clearance: 'SECRET', stake: 5.4, join_date: '10FEB24', online: 1, dividend: 2308.12 },
-        { username: 'SSGT_JOHNSON_T', email: 'johnson.t@vetnet.mil', rank_code: 'E-6', rank_title: 'STAFF SERGEANT', unit: 'DELTA', mos: '18B SPECIAL FORCES WEAPONS', service_years: '2010-2021', deployment: 'CLASSIFIED', clearance: 'TOP SECRET', stake: 4.9, join_date: '15FEB24', online: 0, dividend: 2094.56 },
-        { username: 'LT_ANDERSON_C', email: 'anderson.c@vetnet.mil', rank_code: 'O-2', rank_title: 'LIEUTENANT', unit: '101ST_ABN', mos: '11A INFANTRY OFFICER', service_years: '2018-2023', deployment: 'IRAQ', clearance: 'SECRET', stake: 4.7, join_date: '20FEB24', online: 1, dividend: 2009.34 },
-        { username: 'SGT_MARTINEZ_J', email: 'martinez.j@vetnet.mil', rank_code: 'E-5', rank_title: 'SERGEANT', unit: '82ND_ABN', mos: '11B INFANTRYMAN', service_years: '2018-2023', deployment: 'AFGHANISTAN (2019-2020)', clearance: 'SECRET', stake: 2.3, join_date: '15MAR24', online: 1, dividend: 847.12 },
-        { username: 'SGT_THOMPSON_A', email: 'thompson.a@vetnet.mil', rank_code: 'E-5', rank_title: 'SERGEANT', unit: '3RD_ID', mos: '11B INFANTRYMAN', service_years: '2016-2022', deployment: 'IRAQ', clearance: 'SECRET', stake: 1.8, join_date: '01APR24', online: 1, dividend: 769.45 },
-        { username: 'CPL_MARTINEZ_R', email: 'martinez.r@vetnet.mil', rank_code: 'E-4', rank_title: 'CORPORAL', unit: '1ST_MAR', mos: '0311 RIFLEMAN', service_years: '2019-2023', deployment: 'NONE', clearance: 'SECRET', stake: 1.2, join_date: '15APR24', online: 1, dividend: 512.97 },
-        { username: 'SFC_RODRIGUEZ_J', email: 'rodriguez.j@vetnet.mil', rank_code: 'E-7', rank_title: 'SERGEANT FIRST CLASS', unit: '75TH_RGR', mos: '11B INFANTRYMAN', service_years: '2005-2020', deployment: 'AFGHANISTAN, IRAQ', clearance: 'SECRET', stake: 3.1, join_date: '01MAR24', online: 1, dividend: 1325.12 },
-        { username: 'CPL_DAVIS_M', email: 'davis.m@vetnet.mil', rank_code: 'E-4', rank_title: 'CORPORAL', unit: '2ND_MAR', mos: '0311 RIFLEMAN', service_years: '2020-2024', deployment: 'NONE', clearance: 'SECRET', stake: 0.8, join_date: '01MAY24', online: 0, dividend: 341.98 },
-        { username: 'LTC_BLACKWOOD', email: 'blackwood@vetnet.mil', rank_code: 'O-5', rank_title: 'LIEUTENANT COLONEL', unit: 'INTEL', mos: '35D MI OFFICER', service_years: '2000-2022', deployment: 'CLASSIFIED', clearance: 'TOP SECRET/SCI', stake: 4.2, join_date: '05JAN24', online: 1, dividend: 1795.23 },
-        { username: 'MAJ_CRYPTO_01', email: 'crypto01@vetnet.mil', rank_code: 'O-4', rank_title: 'MAJOR', unit: 'CYBERCOM', mos: '17A CYBER OFFICER', service_years: '2008-2023', deployment: 'NONE', clearance: 'TOP SECRET/SCI', stake: 3.5, join_date: '10JAN24', online: 1, dividend: 1496.12 },
-        { username: 'CPT_CYBER_07', email: 'cyber07@vetnet.mil', rank_code: 'O-3', rank_title: 'CAPTAIN', unit: 'CYBERCOM', mos: '17A CYBER OFFICER', service_years: '2015-2024', deployment: 'NONE', clearance: 'TOP SECRET', stake: 2.1, join_date: '20JAN24', online: 1, dividend: 897.45 },
-        { username: 'SSGT_CHEN_K', email: 'chen.k@vetnet.mil', rank_code: 'E-6', rank_title: 'STAFF SERGEANT', unit: '82ND_ABN', mos: '11B INFANTRYMAN', service_years: '2012-2022', deployment: 'AFGHANISTAN', clearance: 'SECRET', stake: 2.0, join_date: '01APR24', online: 1, dividend: 854.89 }
-    ];
-
-    users.forEach(u => {
-        insertUser.run(u.username, u.email, u.rank_code, u.rank_title, u.unit, u.mos, u.service_years, u.deployment, u.clearance, u.stake, u.join_date, u.online, u.dividend);
-    });
-
-    // Seed badges
-    const insertBadge = db.prepare('INSERT INTO user_badges (user_id, badge_name) VALUES (?, ?)');
-    const badgeData = [
-        { username: 'SGT_MARTINEZ_J', badges: ['COMBAT_INFANTRYMAN', 'EXPERT_MARKSMAN', 'AIRBORNE_WINGS', 'ARMY_COMMENDATION', 'GOOD_CONDUCT', 'AFGHANISTAN_CAMPAIGN', 'OVERSEAS_SERVICE'] },
-        { username: 'COL_HAYES_R', badges: ['COMBAT_INFANTRYMAN', 'RANGER_TAB', 'AIRBORNE_WINGS', 'BRONZE_STAR', 'LEGION_OF_MERIT', 'MERITORIOUS_SERVICE'] },
-        { username: 'MAJ_CHEN_L', badges: ['RANGER_TAB', 'COMBAT_INFANTRYMAN', 'AIRBORNE_WINGS', 'BRONZE_STAR', 'PURPLE_HEART'] },
-        { username: 'LCDR_PATEL_K', badges: ['TRIDENT', 'BRONZE_STAR', 'NAVY_COMMENDATION', 'COMBAT_ACTION'] },
-        { username: 'SSGT_JOHNSON_T', badges: ['SPECIAL_FORCES_TAB', 'COMBAT_INFANTRYMAN', 'BRONZE_STAR', 'PURPLE_HEART'] }
-    ];
-
-    badgeData.forEach(bd => {
-        const user = db.prepare('SELECT id FROM users WHERE username = ?').get(bd.username);
-        if (user) {
-            bd.badges.forEach(badge => insertBadge.run(user.id, badge));
-        }
-    });
-
-    // Seed treasury
-    db.prepare(`
-        INSERT INTO treasury (id, balance, member_dues, investments, pending, monthly_spending, operations_spending, member_services_spending, admin_spending)
-        VALUES (1, 24891203.47, 18234901, 6456302, 200000, 1847392.12, 892341, 634821, 320230)
-    `).run();
-
-    // Seed network stats
-    db.prepare(`
-        INSERT INTO network_stats (id, total_members, annual_income, active_nodes, uptime_percentage)
-        VALUES (1, 1729314, 157651814346, 136794270, 99.97)
-    `).run();
-
-    // Seed proposals
-    const insertProposal = db.prepare(`
-        INSERT INTO proposals (title, description, initiated_date, closes_date, quorum_required, status, yes_count, no_count)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `);
-
-    insertProposal.run('Network Expansion to Coast Guard Veterans', 'Proposal to expand VETNET membership eligibility to include verified Coast Guard veterans.', '08AUG25', '15AUG25', 67, 'active', 1349, 381);
-    insertProposal.run('Monthly Member Benefit Increase', 'Proposal to increase monthly member benefits by 15% across all tiers.', '05AUG25', '12AUG25', 67, 'active', 821, 1003);
-    insertProposal.run('Treasury Investment Strategy Change', 'Proposal to diversify treasury investments into additional asset classes.', '03AUG25', '10AUG25', 67, 'active', 1567, 193);
-    insertProposal.run('Network Security Upgrade', 'Implement enhanced encryption and security protocols across all network communications.', '25JUL25', '01AUG25', 67, 'passed', 1623, 160);
-    insertProposal.run('Quarterly Dividend Distribution', 'Approve Q2 dividend distribution to all verified members based on stake percentage.', '21JUL25', '28JUL25', 67, 'passed', 1891, 283);
-
-    // Seed user votes
-    const martinez = db.prepare('SELECT id FROM users WHERE username = ?').get('SGT_MARTINEZ_J');
-    if (martinez) {
-        db.prepare('INSERT INTO user_votes (user_id, proposal_id, vote, weight) VALUES (?, ?, ?, ?)').run(martinez.id, 2, 'yes', 2.3);
-        db.prepare('INSERT INTO user_votes (user_id, proposal_id, vote, weight) VALUES (?, ?, ?, ?)').run(martinez.id, 4, 'yes', 2.3);
-        db.prepare('INSERT INTO user_votes (user_id, proposal_id, vote, weight) VALUES (?, ?, ?, ?)').run(martinez.id, 5, 'yes', 2.3);
-    }
-
-    // Seed channels
-    const insertChannel = db.prepare('INSERT INTO channels (name, type, is_private, member_count) VALUES (?, ?, ?, ?)');
-    insertChannel.run('GENERAL', 'channel', 0, 1847);
-    insertChannel.run('OFFICERS_CLUB', 'channel', 0, 89);
-    insertChannel.run('NCO_CLUB', 'channel', 0, 342);
-    insertChannel.run('INTEL_BRIEF', 'channel', 1, 156);
-
-    // Seed DM channels
-    insertChannel.run('DM_COL_HAYES_R', 'dm', 1, 2);
-    insertChannel.run('DM_CPT_WILLIAMS_M', 'dm', 1, 2);
-    insertChannel.run('DM_SSGT_CHEN_K', 'dm', 1, 2);
-
-    // Seed messages
-    const insertMessage = db.prepare('INSERT INTO messages (channel_id, user_id, content, timestamp) VALUES (?, ?, ?, ?)');
-
-    // General channel messages
-    const generalMessages = [
-        { user: 'SGT_THOMPSON_A', content: 'Anyone else having issues with the new benefits portal?', time: '2025-08-11T08:47:00Z' },
-        { user: 'LCDR_PATEL_K', content: '@SGT_THOMPSON_A Try clearing your browser cache, worked for me', time: '2025-08-11T08:49:00Z' },
-        { user: 'CPL_MARTINEZ_R', content: 'Reminder: Network vote on Coast Guard expansion closes in 4 days', time: '2025-08-11T08:51:00Z' },
-        { user: 'MAJ_CHEN_L', content: 'Good morning everyone. Treasury report will be posted after the 1000Z briefing', time: '2025-08-11T08:53:00Z' },
-        { user: 'SFC_RODRIGUEZ_J', content: 'New member orientation tonight at 1900Z. All welcome to join and help', time: '2025-08-11T08:55:00Z' },
-        { user: 'LT_ANDERSON_C', content: 'Can confirm benefits portal is working now. Thanks for the quick fix team', time: '2025-08-11T08:57:00Z' }
-    ];
-
-    generalMessages.forEach(msg => {
-        const user = db.prepare('SELECT id FROM users WHERE username = ?').get(msg.user);
-        if (user) {
-            insertMessage.run(1, user.id, msg.content, msg.time);
-        }
-    });
-
-    // Officers club messages
-    const officersMessages = [
-        { user: 'COL_HAYES_R', content: 'Morning briefing notes: Network expansion vote trending positive', time: '2025-08-11T08:32:00Z' },
-        { user: 'MAJ_CHEN_L', content: 'Treasury allocations look good for Q3. Should we brief the members?', time: '2025-08-11T08:34:00Z' },
-        { user: 'CPT_WILLIAMS_M', content: 'Agreed. Transparency builds trust. Full report recommended', time: '2025-08-11T08:36:00Z' },
-        { user: 'LT_ANDERSON_C', content: 'New member onboarding process needs streamlining', time: '2025-08-11T08:40:00Z' }
-    ];
-
-    officersMessages.forEach(msg => {
-        const user = db.prepare('SELECT id FROM users WHERE username = ?').get(msg.user);
-        if (user) {
-            insertMessage.run(2, user.id, msg.content, msg.time);
-        }
-    });
-
-    // NCO Club messages
-    const ncoMessages = [
-        { user: 'SFC_RODRIGUEZ_J', content: 'Weekly NCO meeting tonight. Agenda includes mentorship program', time: '2025-08-11T08:25:00Z' },
-        { user: 'SSGT_JOHNSON_T', content: 'Junior enlisted are asking about career transition resources', time: '2025-08-11T08:28:00Z' },
-        { user: 'SGT_MARTINEZ_J', content: 'Good point. Maybe we need a dedicated channel for career advice', time: '2025-08-11T08:30:00Z' },
-        { user: 'CPL_DAVIS_M', content: "I can help with resume reviews. Did 50+ last month for transition", time: '2025-08-11T08:35:00Z' }
-    ];
-
-    ncoMessages.forEach(msg => {
-        const user = db.prepare('SELECT id FROM users WHERE username = ?').get(msg.user);
-        if (user) {
-            insertMessage.run(3, user.id, msg.content, msg.time);
-        }
-    });
-
-    // Intel brief messages
-    const intelMessages = [
-        { user: 'LTC_BLACKWOOD', content: '=== DAILY INTELLIGENCE BRIEF ===', time: '2025-08-11T08:00:00Z' },
-        { user: 'LTC_BLACKWOOD', content: 'Network security: No threats detected in last 24h', time: '2025-08-11T08:01:00Z' },
-        { user: 'MAJ_CRYPTO_01', content: 'Member verification backlog cleared. 23 new authentications', time: '2025-08-11T08:03:00Z' },
-        { user: 'CPT_CYBER_07', content: 'Monitoring suspicious login attempts. Patterns suggest automated probing', time: '2025-08-11T08:05:00Z' }
-    ];
-
-    intelMessages.forEach(msg => {
-        const user = db.prepare('SELECT id FROM users WHERE username = ?').get(msg.user);
-        if (user) {
-            insertMessage.run(4, user.id, msg.content, msg.time);
-        }
-    });
-
-    // DM messages
-    const hayesDMs = [
-        { user: 'COL_HAYES_R', content: 'Martinez, good work on the quarterly report analysis', time: '2025-08-11T07:45:00Z' },
-        { user: 'SGT_MARTINEZ_J', content: 'Thank you sir. Happy to contribute to network operations', time: '2025-08-11T07:46:00Z' },
-        { user: 'COL_HAYES_R', content: 'Consider applying for the finance committee. Your insights are valuable', time: '2025-08-11T07:48:00Z' }
-    ];
-
-    hayesDMs.forEach(msg => {
-        const user = db.prepare('SELECT id FROM users WHERE username = ?').get(msg.user);
-        if (user) {
-            insertMessage.run(5, user.id, msg.content, msg.time);
-        }
-    });
-
-    const williamsDMs = [
-        { user: 'SGT_MARTINEZ_J', content: "Morning Captain. Ready for today's briefing prep?", time: '2025-08-11T07:30:00Z' },
-        { user: 'CPT_WILLIAMS_M', content: 'Absolutely. Can you pull the member satisfaction metrics?', time: '2025-08-11T07:32:00Z' },
-        { user: 'SGT_MARTINEZ_J', content: 'Already compiled. Sending via encrypted channel now', time: '2025-08-11T07:34:00Z' }
-    ];
-
-    williamsDMs.forEach(msg => {
-        const user = db.prepare('SELECT id FROM users WHERE username = ?').get(msg.user);
-        if (user) {
-            insertMessage.run(6, user.id, msg.content, msg.time);
-        }
-    });
-
-    const chenDMs = [
-        { user: 'SSGT_CHEN_K', content: 'Hey Martinez, you free to help with new member orientation prep?', time: '2025-08-11T07:20:00Z' },
-        { user: 'SGT_MARTINEZ_J', content: 'Sure thing. What do you need?', time: '2025-08-11T07:22:00Z' },
-        { user: 'SSGT_CHEN_K', content: 'Presentation slides for DD214 verification process', time: '2025-08-11T07:24:00Z' },
-        { user: 'SGT_MARTINEZ_J', content: "I'll have those ready by 1200Z. Standard brief format?", time: '2025-08-11T07:26:00Z' },
-        { user: 'SSGT_CHEN_K', content: "Perfect. Thanks, you're the best", time: '2025-08-11T07:28:00Z' }
-    ];
-
-    chenDMs.forEach(msg => {
-        const user = db.prepare('SELECT id FROM users WHERE username = ?').get(msg.user);
-        if (user) {
-            insertMessage.run(7, user.id, msg.content, msg.time);
-        }
-    });
-
-    // Seed stages
-    const insertStage = db.prepare('INSERT INTO stages (name, is_live, listener_count) VALUES (?, ?, ?)');
-    insertStage.run('MILITARY_LEADERSHIP', 1, 596);
-    insertStage.run('FRIDAY_DEBRIEF', 1, 218);
-    insertStage.run('WELCOME_LOUNGE', 0, 38);
-    insertStage.run('NCO_CLUB', 0, 0);
-
-    console.log('Database seeded successfully!');
     return db;
 }
 
-function getDatabase() {
-    return new Database(DB_PATH);
+function addColumn(table, column, definition) {
+    const cols = getDatabase().prepare(`PRAGMA table_info(${table})`).all().map(c => c.name);
+    if (!cols.includes(column)) {
+        getDatabase().exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+    }
 }
 
-module.exports = { initDatabase, getDatabase, DB_PATH };
+function migrate() {
+    const d = getDatabase();
+    d.exec(fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8'));
+
+    addColumn('messages', 'reply_to_id', 'INTEGER DEFAULT NULL');
+    addColumn('messages', 'attachment_url', 'TEXT DEFAULT NULL');
+    addColumn('messages', 'attachment_type', 'TEXT DEFAULT NULL');
+
+    // Login identity and VA verification state
+    addColumn('users', 'auth_subject', 'TEXT');
+    addColumn('users', 'verification_status', "TEXT DEFAULT 'unverified'"); // unverified | verified | waitlist
+    addColumn('users', 'verified_at', 'TEXT');
+    addColumn('users', 'va_identity_hash', 'TEXT');
+    addColumn('users', 'waitlist_reason', 'TEXT');
+    addColumn('users', 'waitlisted_at', 'TEXT');
+    d.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_auth_subject ON users(auth_subject) WHERE auth_subject IS NOT NULL');
+    d.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_va_identity ON users(va_identity_hash) WHERE va_identity_hash IS NOT NULL');
+
+    // Audience rules (JSON) for gated channels and nets
+    addColumn('channels', 'audience', 'TEXT');
+    addColumn('channels', 'created_by', 'INTEGER');
+    addColumn('nets', 'audience', 'TEXT');
+
+    // Older databases seeded the clubs without rules; gate them now.
+    d.prepare(`UPDATE channels SET audience = ? WHERE name = 'OFFICERS_CLUB' AND type = 'channel' AND audience IS NULL`)
+        .run(JSON.stringify({ rank_groups: ['officer', 'warrant'] }));
+    d.prepare(`UPDATE channels SET audience = ? WHERE name = 'NCO_CLUB' AND type = 'channel' AND audience IS NULL`)
+        .run(JSON.stringify({ rank_groups: ['nco'] }));
+}
+
+// Channels every deployment starts with.
+const CORE_CHANNELS = [
+    ['GENERAL', null],
+    ['OFFICERS_CLUB', { rank_groups: ['officer', 'warrant'] }],
+    ['NCO_CLUB', { rank_groups: ['nco'] }],
+    ['COMBAT_VETS', { combat: true }],
+    ['GUARD_AND_RESERVE', { components: ['reserve', 'guard'] }],
+    ['RETIREES', { retired: true }],
+    ['ARMY', { branches: ['army'] }],
+    ['NAVY', { branches: ['navy'] }],
+    ['AIR_FORCE', { branches: ['air_force'] }],
+    ['MARINES', { branches: ['marine_corps'] }],
+    ['COAST_GUARD', { branches: ['coast_guard'] }],
+    ['SPACE_FORCE', { branches: ['space_force'] }],
+];
+
+function seedCore() {
+    const d = getDatabase();
+    const count = d.prepare("SELECT COUNT(*) AS n FROM channels WHERE type = 'channel'").get().n;
+    if (count > 0) return;
+    const insert = d.prepare(`INSERT INTO channels (name, type, is_private, member_count, audience, created_at)
+        VALUES (?, 'channel', 0, 0, ?, ?)`);
+    const now = new Date().toISOString();
+    for (const [name, audience] of CORE_CHANNELS) {
+        insert.run(name, audience ? JSON.stringify(audience) : null, now);
+    }
+    console.log(`Seeded ${CORE_CHANNELS.length} core channels`);
+}
+
+// ---- demo data (local development only unless SEED_DEMO=true) ----------------------
+
+// [username, email, branch, pay grade, rank group, abbrev, title, combat, retired, component, start, end, deployments]
+const DEMO_MEMBERS = [
+    ['COL_HAYES_R', 'hayes.r@vetnet.mil', 'army', 'O-6', 'officer', 'COL', 'Colonel', 1, 1, 'active', '1995-06-01', '2020-06-30', ['IRQ', 'AFG']],
+    ['MAJ_CHEN_L', 'chen.l@vetnet.mil', 'army', 'O-4', 'officer', 'MAJ', 'Major', 1, 0, 'active', '2005-05-20', '2022-05-19', ['AFG']],
+    ['SGTMAJ_RODRIGUEZ', 'rodriguez@vetnet.mil', 'marine_corps', 'E-9', 'nco', 'SgtMaj', 'Sergeant Major', 1, 1, 'active', '1998-07-01', '2023-06-30', ['IRQ', 'AFG', 'SYR']],
+    ['LCDR_PATEL_K', 'patel.k@vetnet.mil', 'navy', 'O-4', 'officer', 'LCDR', 'Lieutenant Commander', 1, 0, 'active', '2008-05-23', '2023-05-22', ['IRQ']],
+    ['CPT_WILLIAMS_M', 'williams.m@vetnet.mil', 'army', 'O-3', 'officer', 'CPT', 'Captain', 1, 0, 'active', '2012-05-25', '2022-05-24', ['AFG']],
+    ['SSG_JOHNSON_T', 'johnson.t@vetnet.mil', 'army', 'E-6', 'nco', 'SSG', 'Staff Sergeant', 1, 0, 'active', '2010-01-11', '2021-01-10', ['AFG', 'IRQ']],
+    ['1LT_ANDERSON_C', 'anderson.c@vetnet.mil', 'army', 'O-2', 'officer', '1LT', 'First Lieutenant', 1, 0, 'active', '2018-05-26', '2023-05-25', ['IRQ']],
+    ['SGT_MARTINEZ_J', 'martinez.j@vetnet.mil', 'army', 'E-5', 'nco', 'SGT', 'Sergeant', 1, 0, 'active', '2018-03-05', '2023-03-04', ['AFG']],
+    ['SGT_THOMPSON_A', 'thompson.a@vetnet.mil', 'army', 'E-5', 'nco', 'SGT', 'Sergeant', 1, 0, 'guard', '2016-08-01', '2022-07-31', ['IRQ']],
+    ['CPL_MARTINEZ_R', 'martinez.r@vetnet.mil', 'marine_corps', 'E-4', 'junior_enlisted', 'Cpl', 'Corporal', 0, 0, 'active', '2019-06-10', '2023-06-09', []],
+    ['SFC_RODRIGUEZ_J', 'rodriguez.j@vetnet.mil', 'army', 'E-7', 'nco', 'SFC', 'Sergeant First Class', 1, 0, 'active', '2005-02-14', '2020-02-13', ['AFG', 'IRQ']],
+    ['CPL_DAVIS_M', 'davis.m@vetnet.mil', 'marine_corps', 'E-4', 'junior_enlisted', 'Cpl', 'Corporal', 0, 0, 'reserve', '2020-01-06', '2024-01-05', []],
+    ['LTC_BLACKWOOD', 'blackwood@vetnet.mil', 'army', 'O-5', 'officer', 'LTC', 'Lieutenant Colonel', 0, 1, 'active', '2000-05-27', '2022-05-31', []],
+    ['MAJ_OYELARAN', 'oyelaran@vetnet.mil', 'air_force', 'O-4', 'officer', 'Maj', 'Major', 0, 0, 'active', '2008-06-01', '2023-05-31', ['QAT']],
+    ['CW3_NAKASHIMA', 'nakashima@vetnet.mil', 'army', 'W-3', 'warrant', 'CW3', 'Chief Warrant Officer 3', 1, 1, 'guard', '1999-03-01', '2021-02-28', ['KWT', 'IRQ']],
+    ['PO2_CHEN_K', 'chen.k@vetnet.mil', 'coast_guard', 'E-5', 'nco', 'PO2', 'Petty Officer Second Class', 0, 0, 'active', '2012-08-20', '2022-08-19', []],
+];
+
+function erasForRange(start, end) {
+    const eras = [];
+    if (start <= '2001-09-10' && end >= '1990-08-02') eras.push('gulf_war');
+    if (end >= '2001-09-11') eras.push('post_911');
+    return eras.length ? eras : ['peacetime'];
+}
+
+function seedDemo() {
+    const d = getDatabase();
+    const exists = d.prepare('SELECT COUNT(*) AS n FROM users').get().n;
+    if (exists > 0) return;
+
+    console.log('Seeding demo members and conversations...');
+    const now = new Date().toISOString();
+    const insertUser = d.prepare(`INSERT INTO users
+        (username, email, rank_code, rank_title, join_date, is_online, verification_status, verified_at, stake_percentage)
+        VALUES (?, ?, ?, ?, ?, ?, 'verified', ?, 0)`);
+    const insertProfile = d.prepare(`INSERT INTO service_profiles
+        (user_id, branch, branches, component, components, pay_grade, rank_group, rank_abbrev, rank_title,
+         combat, retired, currently_serving, honorable, discharge_category, title38_status,
+         service_start, service_end, eras, deployments, episodes, source, verified_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 1, 'honorable', 'confirmed', ?, ?, ?, ?, '[]', 'demo', ?)`);
+
+    for (const [username, email, branch, grade, group, abbrev, title, combat, retired, component, start, end, deps] of DEMO_MEMBERS) {
+        const { lastInsertRowid: id } = insertUser.run(username, email, grade, abbrev, start.slice(0, 10), Math.random() > 0.4 ? 1 : 0, now);
+        insertProfile.run(id, branch, JSON.stringify([branch]), component, JSON.stringify([component]), grade, group, abbrev, title,
+            combat, retired, start, end, JSON.stringify(erasForRange(start, end)),
+            JSON.stringify(deps.map(location => ({ location, start: null, end: null }))), now);
+    }
+
+    const userId = (name) => d.prepare('SELECT id FROM users WHERE username = ?').get(name)?.id;
+    const channelId = (name) => d.prepare("SELECT id FROM channels WHERE name = ? AND type = 'channel'").get(name)?.id;
+    const insertMessage = d.prepare('INSERT INTO messages (channel_id, user_id, content, timestamp) VALUES (?, ?, ?, ?)');
+    const post = (channel, rows) => {
+        const cid = channelId(channel);
+        for (const [user, content, time] of rows) {
+            const uid = userId(user);
+            if (cid && uid) insertMessage.run(cid, uid, content, time);
+        }
+    };
+
+    post('GENERAL', [
+        ['SGT_THOMPSON_A', 'Anyone else having issues with the new benefits portal?', '2026-12-08T08:47:00Z'],
+        ['LCDR_PATEL_K', '@SGT_THOMPSON_A Try clearing your browser cache, worked for me', '2026-12-08T08:49:00Z'],
+        ['SFC_RODRIGUEZ_J', 'New member orientation tonight at 1900Z. All welcome to join and help', '2026-12-08T08:55:00Z'],
+        ['1LT_ANDERSON_C', 'Can confirm benefits portal is working now.', '2026-12-08T08:57:00Z'],
+    ]);
+    post('OFFICERS_CLUB', [
+        ['COL_HAYES_R', 'Morning all. Anyone hosting a transition-to-industry net this week?', '2026-12-08T08:32:00Z'],
+        ['MAJ_CHEN_L', 'I can host Thursday. Bringing two folks from ops roles at a logistics company.', '2026-12-08T08:34:00Z'],
+        ['CW3_NAKASHIMA', 'Count me in. Warrant perspective on the aviation side.', '2026-12-08T08:36:00Z'],
+    ]);
+    post('NCO_CLUB', [
+        ['SFC_RODRIGUEZ_J', 'Weekly NCO net tonight. Agenda: mentorship program for new members', '2026-12-08T08:25:00Z'],
+        ['SSG_JOHNSON_T', 'Junior enlisted are asking about career transition resources', '2026-12-08T08:28:00Z'],
+        ['SGT_MARTINEZ_J', 'Maybe we need a dedicated channel for career advice', '2026-12-08T08:30:00Z'],
+    ]);
+    post('COMBAT_VETS', [
+        ['SGTMAJ_RODRIGUEZ', 'Reminder: the Thursday night check-in net is open to everyone in here. No agenda.', '2026-12-08T21:00:00Z'],
+        ['SSG_JOHNSON_T', "I'll be on. Bring coffee.", '2026-12-08T21:04:00Z'],
+    ]);
+    post('ARMY', [
+        ['CPT_WILLIAMS_M', 'Army-Navy game watch net Saturday. Who is in?', '2026-12-09T15:00:00Z'],
+    ]);
+
+    // A demo DM between two members
+    const a = userId('COL_HAYES_R');
+    const b = userId('SGT_MARTINEZ_J');
+    if (a && b) {
+        const { lastInsertRowid: dm } = d.prepare(`INSERT INTO channels (name, type, is_private, member_count, created_at)
+            VALUES ('DM_COL_HAYES_R', 'dm', 1, 2, ?)`).run(now);
+        d.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(dm, a);
+        d.prepare('INSERT INTO channel_members (channel_id, user_id) VALUES (?, ?)').run(dm, b);
+        insertMessage.run(dm, a, 'Martinez, good work on the orientation brief last night.', '2026-12-08T07:45:00Z');
+        insertMessage.run(dm, b, 'Thank you sir. Happy to help.', '2026-12-08T07:46:00Z');
+    }
+
+    // Treasury and stats rows used by the crypto features (off by default)
+    d.prepare(`INSERT OR IGNORE INTO treasury (id, balance, member_dues, investments, pending, monthly_spending,
+        operations_spending, member_services_spending, admin_spending) VALUES (1, 0, 0, 0, 0, 0, 0, 0, 0)`).run();
+    d.prepare(`INSERT OR IGNORE INTO network_stats (id, total_members, annual_income, active_nodes, uptime_percentage)
+        VALUES (1, 0, 0, 0, 0)`).run();
+}
+
+function initDatabase() {
+    migrate();
+    seedCore();
+    if (SEED_DEMO) seedDemo();
+    console.log(`Database ready at ${DB_PATH}${SEED_DEMO ? ' (demo data enabled)' : ''}`);
+    return getDatabase();
+}
+
+module.exports = { initDatabase, getDatabase, DB_PATH, SEED_DEMO };

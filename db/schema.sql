@@ -201,3 +201,32 @@ CREATE TABLE IF NOT EXISTS net_messages (
     FOREIGN KEY (net_id) REFERENCES nets(id),
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
+
+-- VA-verified service profile (one per member). Derived from the VA Service
+-- History and Eligibility API; the raw VA response is not stored.
+CREATE TABLE IF NOT EXISTS service_profiles (
+    user_id INTEGER PRIMARY KEY,
+    branch TEXT,
+    branches TEXT,              -- JSON array of branch keys
+    component TEXT,             -- active | reserve | guard (most recent period)
+    components TEXT,            -- JSON array
+    pay_grade TEXT,             -- e.g. O-5 (highest held)
+    rank_group TEXT,            -- officer | warrant | nco | junior_enlisted
+    rank_abbrev TEXT,
+    rank_title TEXT,
+    combat INTEGER DEFAULT 0,
+    retired INTEGER DEFAULT 0,
+    currently_serving INTEGER DEFAULT 0,
+    honorable INTEGER DEFAULT 0,
+    discharge_category TEXT,    -- private: used for gating only, never shown to others
+    title38_status TEXT,        -- private
+    title38_reason TEXT,        -- private
+    service_start TEXT,
+    service_end TEXT,
+    eras TEXT,                  -- JSON array
+    deployments TEXT,           -- JSON array of { location, start, end }
+    episodes TEXT,              -- JSON array of normalised service periods
+    source TEXT DEFAULT 'va',   -- va | mock | demo
+    verified_at TEXT,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);

@@ -7,269 +7,95 @@
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="format-detection" content="telephone=no">
     <title>The O Club</title>
-    <meta name="description" content="The O Club - Voice chat nets for veterans">
+    <meta name="description" content="The O Club - live voice nets for VA-verified veterans">
     <meta property="og:title" content="The O Club">
     <meta property="og:description" content="The O Club - Voice chat nets for veterans">
     <meta property="og:type" content="website">
     <meta name="apple-mobile-web-app-title" content="The O Club">
     <link rel="icon" type="image/svg+xml" href="/favicon.svg">
     <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/3.9.1/chart.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/tesseract.js@4.0.0/dist/tesseract.min.js"></script>
-    <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
     <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
     <!-- Auth Screen -->
     <div id="auth-screen" class="auth-container">
         <div class="auth-box">
-            <div class="auth-logo">🎖️ VETNET</div>
-            <div class="auth-subtitle">CREDENTIALED_VETERANS_NETWORK_v2.1.3</div>
-            
-            <!-- CDP Wallet Login (Primary) -->
+            <div class="auth-logo">🎖️ THE O CLUB</div>
+            <div class="auth-subtitle">VERIFIED_VETERANS_ONLY</div>
+
+            <!-- Email / Google sign-in -->
             <div id="wallet-login-form" class="auth-form">
                 <div class="form-group">
                     <label class="form-label">EMAIL:</label>
-                    <input type="email" class="form-input" id="wallet-email" placeholder="your.email@example.com" />
+                    <input type="email" class="form-input" id="wallet-email" placeholder="your.email@example.com" onkeypress="if(event.key==='Enter')handleWalletLogin()" />
                 </div>
                 <button class="btn-primary" onclick="handleWalletLogin()">ENTER_WITH_EMAIL</button>
                 <div class="auth-divider">— OR —</div>
                 <button class="btn-secondary" onclick="handleGoogleLogin()">CONTINUE_WITH_GOOGLE</button>
+                <div id="dev-auth-note" class="hidden" style="margin-top: 12px; font-size: 10px; color: #ffaa00;">
+                    DEV_MODE: no email is sent. Any address signs you in.
+                </div>
             </div>
 
-            <!-- OTP Verification -->
+            <!-- Email code -->
             <div id="otp-form" class="auth-form hidden">
                 <div style="margin-bottom: 15px; font-size: 11px; color: #888;">
                     VERIFICATION_CODE_SENT_TO: <span id="otp-email-display" style="color: #00ff41;"></span>
                 </div>
                 <div class="form-group">
                     <label class="form-label">ENTER_CODE:</label>
-                    <input type="text" class="form-input" id="otp-code" placeholder="000000" maxlength="6" style="text-align: center; font-size: 18px; letter-spacing: 8px;" />
+                    <input type="text" class="form-input" id="otp-code" placeholder="000000" maxlength="6" inputmode="numeric" style="text-align: center; font-size: 18px; letter-spacing: 8px;" onkeypress="if(event.key==='Enter')handleVerifyOTP()" />
                 </div>
                 <button class="btn-primary" onclick="handleVerifyOTP()">VERIFY</button>
                 <div class="auth-divider">— OR —</div>
                 <button class="btn-secondary" onclick="showWalletLogin()">BACK</button>
             </div>
 
-            <!-- Legacy Login (dev fallback) -->
-            <div id="login-form" class="auth-form hidden">
-                <div class="form-group">
-                    <label class="form-label">USERNAME:</label>
-                    <input type="text" class="form-input" id="login-username" placeholder="SGT_MARTINEZ_J" />
-                </div>
-                <div class="form-group">
-                    <label class="form-label">PASSWORD:</label>
-                    <input type="password" class="form-input" id="login-password" placeholder="••••••••" />
-                </div>
-                <button class="btn-primary" onclick="handleLogin()">LOGIN</button>
-                <div class="auth-divider">— OR —</div>
-                <button class="btn-secondary" onclick="showWalletLogin()">BACK</button>
-            </div>
-
-            <!-- Signup Form (legacy) -->
-            <div id="signup-form" class="auth-form hidden">
-                <div class="form-group">
-                    <label class="form-label">EMAIL:</label>
-                    <input type="email" class="form-input" id="signup-email" placeholder="your.email@example.com" />
-                </div>
-                <div class="form-group">
-                    <label class="form-label">USERNAME:</label>
-                    <input type="text" class="form-input" id="signup-username" placeholder="SGT_LASTNAME_F" />
-                </div>
-                <div class="form-group">
-                    <label class="form-label">PASSWORD:</label>
-                    <input type="password" class="form-input" id="signup-password" placeholder="••••••••" />
-                </div>
-                <button class="btn-primary" onclick="startVerification()">BEGIN_VERIFICATION</button>
-                <div class="auth-divider">— OR —</div>
-                <button class="btn-secondary" onclick="showWalletLogin()">BACK</button>
-            </div>
-
-            <div style="margin-top: 15px; text-align: center;">
-                <button onclick="showLegacyLogin()" style="background: none; border: none; color: #444; cursor: pointer; font-family: inherit; font-size: 10px;">DEV_LOGIN >></button>
-            </div>
-            
             <div style="margin-top: 30px; text-align: center; font-size: 10px; color: #666;">
-                RESTRICTED_ACCESS: OFFICERS_ONLY<br/>
-                VERIFICATION_REQUIRED: DD214_AUTHENTICATION
+                MEMBERSHIP: VETERANS AND SERVICE MEMBERS<br/>
+                VERIFIED ONCE THROUGH VA.GOV
             </div>
         </div>
     </div>
 
-    <!-- Verification Flow -->
-    <div id="verification-screen" class="verification-container hidden">
-        <div class="verification-header">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
-                <span style="font-weight: bold;">OFFICER_VERIFICATION_PROTOCOL</span>
-                <div style="display: flex; align-items: center; gap: 20px;">
-                    <span id="verification-progress">STEP 1/4</span>
-                    <button onclick="cancelVerification()" style="background: none; border: 1px solid #00ff41; color: #00ff41; padding: 4px 12px; cursor: pointer; font-family: 'Courier New', monospace; font-size: 14px;">X CLOSE</button>
-                </div>
-            </div>
-            <div class="progress-bar-container">
-                <div class="progress-bar-fill" id="progress-fill" style="width: 25%;">25%</div>
-            </div>
-        </div>
+    <!-- VA verification / waitlist -->
+    <div id="verification-screen" class="auth-container hidden">
+        <div class="auth-box va-box">
+            <div class="auth-logo">🎖️ THE O CLUB</div>
 
-        <!-- Step 1: DD-214 Upload -->
-        <div id="step-1" class="verification-step active">
-            <div class="step-title">STEP 1: UPLOAD DD-214</div>
-            <div class="step-description">
-                Upload your DD-214 form (Certificate of Release or Discharge from Active Duty).<br/>
-                We will verify your officer rank and service details.<br/>
-                <span class="warning-text">NOTE: This file is processed locally in your browser and never stored on our servers.</span>
+            <div id="va-verify-panel">
+                <div class="auth-subtitle">STEP 2 OF 2: VERIFY_SERVICE</div>
+                <p class="va-copy">
+                    Sign in with your <strong>VA.gov</strong> account (Login.gov or ID.me) and approve sharing your
+                    service history. It takes about a minute and you only do it once.
+                </p>
+                <div class="va-shares">
+                    <div style="color: #ffaa00; margin-bottom: 6px;">WHAT_WE_RECEIVE_FROM_VA:</div>
+                    • Branch, component, pay grade and service dates<br/>
+                    • Deployment locations and combat service<br/>
+                    • Character of discharge and retirement
+                    <div style="color: #ffaa00; margin: 10px 0 6px;">HOW_IT_IS_USED:</div>
+                    • Your rank, branch, years and combat service show on your profile<br/>
+                    • Character of discharge is never shown to anyone; it only decides which rooms you can enter<br/>
+                    • We never receive your SSN, medical or disability records
+                </div>
+                <button class="btn-primary" onclick="startVaVerification()">VERIFY_WITH_VA.GOV</button>
+                <button class="btn-secondary" onclick="logout()">SIGN_OUT</button>
             </div>
-            
-            <div class="file-upload" id="dd214-upload-zone" onclick="document.getElementById('dd214-file').click()">
-                <div class="upload-icon">📄</div>
-                <div class="upload-text">CLICK_TO_UPLOAD_DD214</div>
-                <div class="upload-subtext">Supported: PDF, JPG, PNG (Max 10MB)</div>
-            </div>
-            <input type="file" id="dd214-file" accept=".pdf,.jpg,.jpeg,.png" style="display: none;" onchange="handleDD214Upload(event)" />
-            
-            <div id="dd214-status" class="verification-status hidden">
-                <div class="status-item">
-                    <span>FILE_UPLOADED:</span>
-                    <span class="status-pending" id="dd214-file-status">PROCESSING...</span>
-                </div>
-                <div class="status-item">
-                    <span>OCR_EXTRACTION:</span>
-                    <span class="status-pending" id="dd214-ocr-status">PENDING</span>
-                </div>
-                <div class="status-item">
-                    <span>RANK_VERIFIED:</span>
-                    <span class="status-pending" id="dd214-rank-status">PENDING</span>
-                </div>
-                <div class="status-item">
-                    <span>DISCHARGE_STATUS:</span>
-                    <span class="status-pending" id="dd214-discharge-status">PENDING</span>
-                </div>
-            </div>
-            
-            <button class="btn-primary hidden" id="step-1-continue" onclick="goToStep(2)">CONTINUE_TO_STEP_2 >></button>
-        </div>
 
-        <!-- Step 2: Driver's License Upload -->
-        <div id="step-2" class="verification-step">
-            <div class="step-title">STEP 2: UPLOAD DRIVER'S LICENSE</div>
-            <div class="step-description">
-                Upload a photo of your driver's license.<br/>
-                We will match the name on your DD-214 with your driver's license.<br/>
-                <span class="warning-text">NOTE: This file is processed locally and immediately deleted after verification.</span>
+            <div id="va-waitlist-panel" class="hidden">
+                <div class="auth-subtitle">STATUS: WAITLIST</div>
+                <p class="va-copy" id="waitlist-reason">VA did not return a service record.</p>
+                <p class="va-copy">
+                    The O Club currently admits members whose service VA.gov can confirm. You are on the waitlist and
+                    we will email you when we open other ways to verify.
+                </p>
+                <p class="va-copy" style="color: #888;">
+                    If you think VA has the wrong record, you can try again with a different VA.gov sign-in.
+                </p>
+                <button class="btn-secondary" onclick="startVaVerification()">TRY_VA_AGAIN</button>
+                <button class="btn-secondary" onclick="logout()">SIGN_OUT</button>
             </div>
-            
-            <div class="file-upload" id="dl-upload-zone" onclick="document.getElementById('dl-file').click()">
-                <div class="upload-icon">🪪</div>
-                <div class="upload-text">CLICK_TO_UPLOAD_DRIVERS_LICENSE</div>
-                <div class="upload-subtext">Supported: JPG, PNG (Max 20MB)</div>
-            </div>
-            <input type="file" id="dl-file" accept=".jpg,.jpeg,.png" style="display: none;" onchange="handleDLUpload(event)" />
-            
-            <div id="dl-status" class="verification-status hidden">
-                <div class="status-item">
-                    <span>FILE_UPLOADED:</span>
-                    <span class="status-pending" id="dl-file-status">PROCESSING...</span>
-                </div>
-                <div class="status-item">
-                    <span>NAME_EXTRACTION:</span>
-                    <span class="status-pending" id="dl-name-status">PENDING</span>
-                </div>
-                <div class="status-item">
-                    <span>NAME_MATCH:</span>
-                    <span class="status-pending" id="dl-match-status">PENDING</span>
-                </div>
-                <div class="status-item">
-                    <span>PHOTO_EXTRACTED:</span>
-                    <span class="status-pending" id="dl-photo-status">PENDING</span>
-                </div>
-            </div>
-            
-            <button class="btn-primary hidden" id="step-2-continue" onclick="goToStep(3)">CONTINUE_TO_STEP_3 >></button>
-        </div>
-
-        <!-- Step 3: Face Verification -->
-        <div id="step-3" class="verification-step">
-            <div class="step-title">STEP 3: LIVE FACE VERIFICATION</div>
-            <div class="step-description">
-                We need to verify that you are the person on the driver's license.<br/>
-                Please allow camera access and follow the on-screen instructions.<br/>
-                <span class="warning-text">NOTE: No images are stored. Verification happens entirely in your browser.</span>
-            </div>
-            
-            <div class="webcam-container">
-                <video id="webcam-video" autoplay playsinline></video>
-                <div id="liveness-instructions" style="margin-top: 15px; color: #ffaa00;">
-                    WAITING_FOR_CAMERA_ACCESS...
-                </div>
-            </div>
-            
-            <div id="face-status" class="verification-status hidden">
-                <div class="status-item">
-                    <span>CAMERA_ACCESS:</span>
-                    <span class="status-pending" id="face-camera-status">PENDING</span>
-                </div>
-                <div class="status-item">
-                    <span>FACE_DETECTED:</span>
-                    <span class="status-pending" id="face-detect-status">PENDING</span>
-                </div>
-                <div class="status-item">
-                    <span>LIVENESS_CHECK:</span>
-                    <span class="status-pending" id="face-liveness-status">PENDING</span>
-                </div>
-                <div class="status-item">
-                    <span>FACE_MATCH:</span>
-                    <span class="status-pending" id="face-match-status">PENDING</span>
-                </div>
-            </div>
-            
-            <button class="btn-primary hidden" id="start-face-capture" onclick="startFaceVerification()">START_VERIFICATION</button>
-            <button class="btn-primary hidden" id="step-3-continue" onclick="goToStep(4)">CONTINUE_TO_FINAL_STEP >></button>
-        </div>
-
-        <!-- Step 4: Completion -->
-        <div id="step-4" class="verification-step">
-            <div class="step-title">STEP 4: VERIFICATION COMPLETE</div>
-            <div class="step-description">
-                Congratulations! Your officer credentials have been successfully verified.
-            </div>
-            
-            <div class="verification-status">
-                <div class="status-item">
-                    <span>RANK_VERIFIED:</span>
-                    <span class="status-success" id="final-rank">O-3 CAPTAIN</span>
-                </div>
-                <div class="status-item">
-                    <span>NAME_VERIFIED:</span>
-                    <span class="status-success">MATCH_CONFIRMED</span>
-                </div>
-                <div class="status-item">
-                    <span>IDENTITY_VERIFIED:</span>
-                    <span class="status-success">BIOMETRIC_MATCH</span>
-                </div>
-                <div class="status-item">
-                    <span>DISCHARGE_STATUS:</span>
-                    <span class="status-success">HONORABLE</span>
-                </div>
-                <div class="status-item">
-                    <span>BADGES_EXTRACTED:</span>
-                    <span class="status-success" id="final-badges">AIRBORNE, RANGER, CIB</span>
-                </div>
-                <div class="status-item">
-                    <span>UNITS_VERIFIED:</span>
-                    <span class="status-success" id="final-units">82ND_AIRBORNE</span>
-                </div>
-            </div>
-            
-            <div style="margin: 20px 0; padding: 15px; border: 1px solid #ffaa00; background: rgba(255, 170, 0, 0.05);">
-                <div style="color: #ffaa00; font-weight: bold; margin-bottom: 10px;">PRIVACY_NOTICE:</div>
-                <div style="color: #888; font-size: 10px; line-height: 1.6;">
-                    ✓ All biometric data has been deleted from your device<br/>
-                    ✓ No personal information has been stored on our servers<br/>
-                    ✓ Only your rank, badges, and verification proof are retained<br/>
-                    ✓ Your identity remains anonymous within the network
-                </div>
-            </div>
-            
-            <button class="btn-primary" onclick="completeVerification()">ENTER_NETWORK >></button>
         </div>
     </div>
 
@@ -278,23 +104,17 @@
         <!-- Terminal Header -->
         <div class="terminal-header">
             <div class="header-line">
-                <span>VETNET_SECURE_TERMINAL_v2.1.3</span>
-                <span>USER: <span id="current-user">SGT_MARTINEZ_J</span></span>
-                <span>CLEARANCE: <span class="warning-text">VERIFIED</span></span>
+                <span>THE_O_CLUB</span>
+                <span>USER: <span id="current-user">--</span></span>
+                <span>STATUS: <span class="warning-text">VA_VERIFIED</span></span>
                 <span class="blink">█</span>
-            </div>
-            <div class="header-line">
-                <span>NETWORK STATUS: <span class="error-text">LIVE</span></span>
-                <span>NODES: 1,729</span>
-                <span>UPTIME: 99.97%</span>
-                <span>LAST_LOGIN: 11AUG25_0847Z</span>
             </div>
         </div>
 
         <!-- Navigation -->
         <div class="nav-tabs">
             <button class="nav-tab active" onclick="showSection('overview')">OVERVIEW</button>
-            <button class="nav-tab" onclick="showSection('treasury')">TREASURY</button>
+            <button class="nav-tab crypto-only" onclick="showSection('treasury')">TREASURY</button>
             <button class="nav-tab" onclick="showSection('members')">MEMBERS</button>
             <button class="nav-tab" onclick="showSection('nets')">NETS</button>
             <button class="nav-tab" onclick="showSection('comms')">COMMS</button>
@@ -312,63 +132,30 @@
                     </div>
                     
                     <div class="stat-row">
-                        <span class="stat-label">TOTAL_OFFICERS:</span>
+                        <span class="stat-label">VERIFIED_MEMBERS:</span>
                         <span class="stat-value" id="stat-total-members">0</span>
                     </div>
                     <div class="stat-row">
-                        <span class="stat-label">ACTIVE:</span>
+                        <span class="stat-label">ONLINE_NOW:</span>
                         <span class="stat-value" id="stat-active">0</span>
                     </div>
                     <div class="stat-row">
-                        <span class="stat-label">TREASURY:</span>
-                        <span class="stat-value" id="stat-treasury">$0</span>
+                        <span class="stat-label">LIVE_NETS:</span>
+                        <span class="stat-value" id="stat-live-nets">0</span>
                     </div>
                     <div class="stat-row">
-                        <span class="stat-label">YOUR_POINTS:</span>
-                        <span class="stat-value percentage" id="stat-user-points">0</span>
-                    </div>
-                    <div class="stat-row">
-                        <span class="stat-label">YOUR_RANK:</span>
-                        <span class="stat-value" id="stat-user-rank">#--</span>
+                        <span class="stat-label">YOU:</span>
+                        <span class="stat-value" id="stat-user-rank">--</span>
                     </div>
                     <div class="stat-row">
                         <span class="stat-label">STATUS:</span>
-                        <span class="stat-value error-text" id="stat-membership-status">VERIFIED</span>
+                        <span class="stat-value error-text" id="stat-membership-status">--</span>
                     </div>
                 </div>
 
                 <!-- Live Stages -->
                 <div class="live-stages">
-                    <div style="font-weight: bold; margin-bottom: 15px; color: #00ff41;">LIVE_VOICE_CHANNELS</div>
-                    
-                    <div class="stage-item" onclick="joinStage('leadership')">
-                        <span class="live-indicator">●</span>
-                        <span>MILITARY_LEADERSHIP</span>
-                        <span class="stage-listeners">596</span>
-                    </div>
-                    
-                    <div class="stage-item" onclick="joinStage('friday')">
-                        <span class="live-indicator">●</span>
-                        <span>FRIDAY_DEBRIEF</span>
-                        <span class="stage-listeners">218</span>
-                    </div>
-                    
-                    <div class="stage-item" onclick="joinStage('welcome')">
-                        <span style="margin-right: 10px; color: #666;">○</span>
-                        <span style="color: #888;">WELCOME_LOUNGE</span>
-                        <span class="stage-listeners" style="color: #666;">38</span>
-                    </div>
-                    
-                    <div class="stage-item" onclick="joinStage('nco')">
-                        <span style="margin-right: 10px; color: #666;">○</span>
-                        <span style="color: #888;">NCO_CLUB</span>
-                        <span class="stage-listeners" style="color: #666;">--</span>
-                    </div>
-                    
-                    <div style="margin-top: 15px; font-size: 10px; color: #666;">
-                        >> JOIN_STAGE [STAGE_NAME]<br/>
-                        >> CREATE_STAGE --private
-                    </div>
+                    <div style="font-weight: bold; margin-bottom: 15px; color: #00ff41;">LIVE_NETS</div>
                 </div>
             </div>
 
@@ -376,13 +163,13 @@
             <div class="world-map-section">
                 <div class="header-line" style="margin-bottom: 10px;">
                     <span style="font-weight: bold;">NETWORK_MAP</span>
-                    <span id="map-stats" style="font-size: 10px; color: #888;">[NETWORK] 0 OFFICERS | 0 CITIES | 0 COUNTRIES</span>
+                    <span id="map-stats" style="font-size: 10px; color: #888;">[NETWORK] 0 MEMBERS | 0 CITIES | 0 COUNTRIES</span>
                 </div>
                 <div id="network-map" class="network-map"></div>
             </div>
 
             <!-- Points Multiplier Breakdown (publicly visible) -->
-            <div class="multiplier-section" id="multiplier-section">
+            <div class="multiplier-section crypto-only" id="multiplier-section">
                 <div class="header-line" style="margin-bottom: 10px;">
                     <span style="font-weight: bold;">EARLY_ADOPTER_MULTIPLIERS</span>
                     <span id="current-tier-badge" style="font-size: 10px; color: #ffaa00;">LOADING...</span>
@@ -391,7 +178,7 @@
             </div>
 
             <!-- Top Members Leaderboard (points-based) -->
-            <div class="members-table">
+            <div class="members-table crypto-only">
                 <div class="header-line" style="margin-bottom: 15px;">
                     <span style="font-weight: bold;">TOP_STAKEHOLDERS</span>
                     <span id="user-rank-display" style="font-size: 10px; color: #ffaa00;"></span>
@@ -490,9 +277,9 @@
                 <div class="table-row">
                     <div class="table-cell">RANK</div>
                     <div class="table-cell">CALLSIGN</div>
-                    <div class="table-cell">UNIT</div>
-                    <div class="table-cell">POINTS</div>
-                    <div class="table-cell">STATUS</div>
+                    <div class="table-cell">BRANCH</div>
+                    <div class="table-cell">SERVICE</div>
+                    <div class="table-cell">ONLINE</div>
                 </div>
                 <div id="members-directory-rows"></div>
             </div>
@@ -677,62 +464,13 @@
                 
                 <div style="text-align: center; margin-bottom: 20px;">
                     <div style="font-size: 16px; font-weight: bold; color: #00ff41;">MEMBER_PROFILE</div>
-                    <div style="margin-top: 10px; font-size: 14px;" id="profile-username">SGT_MARTINEZ_JAMES</div>
+                    <div style="margin-top: 10px; font-size: 14px;" id="profile-username">--</div>
                 </div>
                 
-                <div class="profile-info" id="profile-info">
-                    <div class="profile-row">
-                        <span class="stat-label">RANK:</span>
-                        <span class="stat-value" id="profile-rank">E-5 SERGEANT</span>
-                    </div>
-                    <div class="profile-row">
-                        <span class="stat-label">UNIT:</span>
-                        <span class="stat-value" id="profile-unit">82ND AIRBORNE DIVISION</span>
-                    </div>
-                    <div class="profile-row">
-                        <span class="stat-label">MOS:</span>
-                        <span class="stat-value">11B INFANTRYMAN</span>
-                    </div>
-                    <div class="profile-row">
-                        <span class="stat-label">SERVICE_YEARS:</span>
-                        <span class="stat-value">2018-2023 (5 YEARS)</span>
-                    </div>
-                    <div class="profile-row">
-                        <span class="stat-label">DEPLOYMENT_HISTORY:</span>
-                        <span class="stat-value">AFGHANISTAN (2019-2020)</span>
-                    </div>
-                    <div class="profile-row">
-                        <span class="stat-label">CLEARANCE:</span>
-                        <span class="stat-value warning-text">SECRET</span>
-                    </div>
-                    <div class="profile-row">
-                        <span class="stat-label">NETWORK_STAKE:</span>
-                        <span class="stat-value percentage">2.3%</span>
-                    </div>
-                    <div class="profile-row">
-                        <span class="stat-label">JOIN_DATE:</span>
-                        <span class="stat-value">15MAR24</span>
-                    </div>
-                </div>
-                
-                <div class="badges-container">
-                    <div style="font-weight: bold; margin-bottom: 10px;">VERIFIED_AWARDS:</div>
-                    <div id="profile-badges">
-                        <div class="badge">COMBAT_INFANTRYMAN</div>
-                        <div class="badge">EXPERT_MARKSMAN</div>
-                        <div class="badge">AIRBORNE_WINGS</div>
-                        <div class="badge">ARMY_COMMENDATION</div>
-                        <div class="badge">GOOD_CONDUCT</div>
-                        <div class="badge">AFGHANISTAN_CAMPAIGN</div>
-                        <div class="badge">OVERSEAS_SERVICE</div>
-                    </div>
-                </div>
-                
-                <div style="margin-top: 15px; font-size: 10px; color: #666;">
-                    VERIFICATION_STATUS: DD214_AUTHENTICATED<br/>
-                    LAST_BACKGROUND_CHECK: 15MAR24<br/>
-                    NEXT_VERIFICATION: 15MAR25
-                </div>
+                <div class="profile-info" id="profile-info"></div>
+
+                <div id="profile-verification" style="margin-top: 15px; font-size: 10px; color: #666;"></div>
+                <button id="profile-reverify" class="btn-secondary hidden" style="margin-top: 10px;" onclick="startVaVerification()">REFRESH_FROM_VA</button>
 
                 <!-- Referral Section -->
                 <div class="invite-section" id="referral-section">
@@ -851,6 +589,8 @@
                 <input type="text" class="form-input" id="new-net-description" placeholder="What's this net about?" />
             </div>
 
+            <div id="net-audience" class="audience-picker"></div>
+
             <div style="margin: 20px 0; padding: 15px; border: 1px solid #004d15; font-size: 10px; color: #888;">
                 <div style="color: #ffaa00; margin-bottom: 8px;">AS_HOST_YOU_CAN:</div>
                 • Speak to all listeners<br/>
@@ -906,10 +646,12 @@
                 </label>
             </div>
 
+            <div id="channel-audience" class="audience-picker"></div>
+
             <div style="margin: 20px 0; padding: 15px; border: 1px solid #004d15; font-size: 10px; color: #888;">
                 <div style="color: #ffaa00; margin-bottom: 8px;">CHANNEL_INFO:</div>
-                • Public channels: Visible to all members<br/>
-                • Private channels: Invite-only access
+                • Open channels: every member who matches WHO_CAN_JOIN<br/>
+                • Private channels: invite-only access
             </div>
 
             <button class="btn-primary" onclick="createChannel()">CREATE_CHANNEL</button>
@@ -978,7 +720,7 @@
     </div>
 
     <div class="system-info">
-        SYSTEM_STATUS: OPERATIONAL | PING: 23ms | LAST_SYNC: 11AUG25_0847Z
+        SYSTEM_STATUS: OPERATIONAL
     </div>
 
 

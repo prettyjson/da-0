@@ -2343,3 +2343,25 @@ body {
 .multiplier-table .multiplier-value {
     font-weight: bold;
 }
+
+/* ============ VA verification, audiences, crypto flag ============ */
+body.no-crypto .crypto-only { display: none !important; }
+
+.va-box { max-width: 520px; }
+.va-copy { font-size: 12px; line-height: 1.6; color: #ccc; margin: 0 0 14px; }
+.va-shares {
+    margin: 0 0 18px; padding: 14px; border: 1px solid #004d15;
+    font-size: 10px; line-height: 1.7; color: #888;
+}
+.va-box .btn-secondary { margin-top: 10px; }
+
+.member-tag, .audience-tag {
+    display: inline-block; font-size: 9px; padding: 1px 5px; margin-left: 4px;
+    border: 1px solid #ffaa00; color: #ffaa00;
+}
+.audience-tag { margin: 4px 0 0; }
+.audience-picker { margin-top: 10px; }
+.audience-picker .form-group { margin-bottom: 8px; }
+.audience-flags { display: flex; flex-wrap: wrap; gap: 14px; font-size: 11px; color: #888; }
+.audience-flags label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+.audience-flags input:disabled + * , .audience-flags label:has(input:disabled) { color: #444; cursor: not-allowed; }
