@@ -44,6 +44,7 @@ function migrate() {
     addColumn('users', 'va_identity_hash', 'TEXT');
     addColumn('users', 'waitlist_reason', 'TEXT');
     addColumn('users', 'waitlisted_at', 'TEXT');
+    addColumn('users', 'last_seen_at', 'TEXT'); // drives the dormant-account deletion
     d.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_auth_subject ON users(auth_subject) WHERE auth_subject IS NOT NULL');
     d.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_va_identity ON users(va_identity_hash) WHERE va_identity_hash IS NOT NULL');
 

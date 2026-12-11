@@ -70,14 +70,24 @@ Set `VA_REDIRECT_URI=http://localhost:5173/auth/va/callback` when testing throug
 
 1. **VA sandbox keys.** Request Authorization Code Grant credentials for the Veteran Service History and Eligibility API on developer.va.gov. Register `https://<host>/auth/va/callback` as the redirect URI.
 2. **Production access.** VA's process for production keys is a short form plus a demo of the sandbox integration.
-3. **Supabase Auth.** Enable email OTP and Google. Set `SUPABASE_URL` and `SUPABASE_ANON_KEY`.
+3. **Supabase Auth.**
+   - Enable email OTP and Google.
+   - Set `SUPABASE_URL` and `SUPABASE_ANON_KEY`.
+   - Set `SUPABASE_SERVICE_ROLE_KEY` so account deletion also removes the sign-in account.
 4. **Railway.**
    - Mount a volume and set `DATABASE_PATH=/data/oclub.db`.
    - Set `IDENTITY_HASH_SECRET` to a long random value. Without it, VA verification stays disabled.
    - Set `SEED_DEMO=false`.
 5. **Cloudflare Realtime.** Set `CF_APP_ID` and `CF_APP_SECRET` for voice.
+6. **Policies.** Set `LEGAL_ENTITY_NAME`, `CONTACT_EMAIL` and `POLICY_EFFECTIVE_DATE`. These fill in `/privacy` and `/terms`, which VA reviews before granting production access. If you turn on Railway volume backups, keep only daily and weekly ones: the privacy policy promises backups are gone within 45 days.
 
 In production the server refuses dev tokens and mock VA. It disables sign-in or verification when their keys are missing.
+
+## Account deletion
+
+- **On request:** members can delete their account from their profile, or from the verify and waitlist screens (`DELETE /api/me`). This removes every row that refers to them, the whole conversation for their DMs, and nets they hosted. With `SUPABASE_SERVICE_ROLE_KEY` set, it also removes their Supabase sign-in.
+- **Dormant accounts:** accounts with no sign-in for 24 months are deleted by a daily sweep (`lib/account.js`).
+- **Tests:** `test/account.test.js` fails if a new table that references `users` isn't covered.
 
 ## Feature flags
 

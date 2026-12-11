@@ -55,6 +55,7 @@
                 MEMBERSHIP: VETERANS AND SERVICE MEMBERS<br/>
                 VERIFIED ONCE THROUGH VA.GOV
             </div>
+            <div class="legal-note">By signing in you agree to our <a href="/terms" target="_blank">terms of service</a> and <a href="/privacy" target="_blank">privacy policy</a>.</div>
         </div>
     </div>
 
@@ -79,8 +80,10 @@
                     • Character of discharge is never shown to anyone; it only decides which rooms you can enter<br/>
                     • We never receive your SSN, medical or disability records
                 </div>
+                <div class="legal-note" style="margin-bottom: 14px;">Read exactly what we keep and how to delete it in our <a href="/privacy" target="_blank">privacy policy</a>.</div>
                 <button class="btn-primary" onclick="startVaVerification()">VERIFY_WITH_VA.GOV</button>
                 <button class="btn-secondary" onclick="logout()">SIGN_OUT</button>
+                <button class="btn-danger-link" onclick="deleteMyAccount()">DELETE_ACCOUNT</button>
             </div>
 
             <div id="va-waitlist-panel" class="hidden">
@@ -95,6 +98,8 @@
                 </p>
                 <button class="btn-secondary" onclick="startVaVerification()">TRY_VA_AGAIN</button>
                 <button class="btn-secondary" onclick="logout()">SIGN_OUT</button>
+                <button class="btn-danger-link" onclick="deleteMyAccount()">DELETE_ACCOUNT</button>
+                <div class="legal-links"><a href="/privacy" target="_blank">Privacy policy</a> · <a href="/terms" target="_blank">Terms of service</a></div>
             </div>
         </div>
     </div>
@@ -471,6 +476,10 @@
 
                 <div id="profile-verification" style="margin-top: 15px; font-size: 10px; color: #666;"></div>
                 <button id="profile-reverify" class="btn-secondary hidden" style="margin-top: 10px;" onclick="startVaVerification()">REFRESH_FROM_VA</button>
+                <div id="profile-account" class="hidden" style="margin-top: 10px;">
+                    <button class="btn-danger-link" onclick="deleteMyAccount()">DELETE_ACCOUNT</button>
+                    <div class="legal-links"><a href="/privacy" target="_blank">Privacy policy</a> · <a href="/terms" target="_blank">Terms of service</a></div>
+                </div>
 
                 <!-- Referral Section -->
                 <div class="invite-section" id="referral-section">

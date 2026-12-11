@@ -13,6 +13,8 @@ export default defineConfig({
         target: 'http://localhost:3001',
         changeOrigin: true,
       },
+      '/privacy': 'http://localhost:3001',
+      '/terms': 'http://localhost:3001',
       '/auth': {
         target: 'http://localhost:3001',
         changeOrigin: true,

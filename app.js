@@ -275,13 +275,35 @@ document.addEventListener('DOMContentLoaded', initApp);
 async function logout() {
     if (!(await showTerminalConfirm('Are you sure you want to logout?'))) return;
     try { await api('/api/me/logout', { method: 'POST' }); } catch { /* ignore */ }
-    if (supabase) await supabase.auth.signOut();
+    await signOutLocally();
+}
+
+async function signOutLocally() {
+    if (supabase) await supabase.auth.signOut().catch(() => {});
     devToken = null;
     localStorage.removeItem('oclub_dev_token');
     currentUser = null;
     if (ws) { wsReconnectAttempts = WS_MAX_RECONNECT_ATTEMPTS; ws.close(); }
+    document.getElementById('profile-popup').classList.remove('show');
     showScreen('auth');
     showWalletLogin();
+}
+
+// Permanent deletion of the account and everything in it (see /privacy).
+async function deleteMyAccount() {
+    const ok = await showTerminalConfirm(
+        'PERMANENTLY DELETE YOUR ACCOUNT? This removes your service record, messages, images, direct messages, ' +
+        'nets you hosted and your sign-in. It cannot be undone.');
+    if (!ok) return;
+    try {
+        const result = await api('/api/me', { method: 'DELETE', body: JSON.stringify({ confirm: 'DELETE' }) });
+        await signOutLocally();
+        showTerminalAlert(result.signInDeleted
+            ? 'ACCOUNT_DELETED. All of your data has been removed.'
+            : 'ACCOUNT_DELETED. Your data was removed, but we could not remove your sign-in. Email us and we will finish within 45 days.');
+    } catch (err) {
+        showTerminalAlert('ERROR: ' + err.message);
+    }
 }
 
 // Load all data from APIs. One failing panel should not blank the rest.
@@ -1235,6 +1257,7 @@ function renderProfile(member, { isSelf }) {
 
     document.getElementById('referral-section').classList.toggle('hidden', !isSelf);
     document.getElementById('profile-reverify').classList.toggle('hidden', !isSelf);
+    document.getElementById('profile-account').classList.toggle('hidden', !isSelf);
 }
 
 async function loadUserProfile() {
@@ -2415,5 +2438,5 @@ Object.assign(window, {
     openCreateChannelModal, openNewDMModal, createDM,
     // Sign-in and VA verification
     handleWalletLogin, handleVerifyOTP, handleGoogleLogin, showWalletLogin,
-    startVaVerification,
+    startVaVerification, deleteMyAccount,
 });

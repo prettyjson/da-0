@@ -8,6 +8,8 @@ const auth = require('./lib/auth');
 const va = require('./lib/va');
 const { buildServiceProfile, publicProfile } = require('./lib/service-profile');
 const { normalizeAudience, matchesAudience, describeAudience, parseStored } = require('./lib/audience');
+const account = require('./lib/account');
+const fs = require('fs');
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -225,6 +227,23 @@ function broadcastToNetAudience(net, event, data) {
 
 // ============ PUBLIC ROUTES ============
 
+// Privacy policy and terms. Company name and contact come from the environment.
+const LEGAL = {
+    COMPANY: process.env.LEGAL_ENTITY_NAME || 'The O Club',
+    CONTACT_EMAIL: process.env.CONTACT_EMAIL || 'privacy@example.com',
+    EFFECTIVE_DATE: process.env.POLICY_EFFECTIVE_DATE || 'December 10, 2026',
+    DORMANT_MONTHS: String(account.DORMANT_MONTHS),
+    STYLE: fs.readFileSync(path.join(__dirname, 'legal', 'legal.css'), 'utf8'),
+};
+if (isProduction && !process.env.CONTACT_EMAIL) console.error('[legal] CONTACT_EMAIL is not set; policies show a placeholder address');
+for (const page of ['privacy', 'terms']) {
+    const file = path.join(__dirname, 'legal', `${page}.html`);
+    app.get(`/${page}`, (req, res) => {
+        const html = fs.readFileSync(file, 'utf8').replace(/\{\{(\w+)\}\}/g, (m, key) => LEGAL[key] ?? m);
+        res.type('html').send(html);
+    });
+}
+
 app.get('/api/config', (req, res) => {
     res.json({
         ...auth.publicAuthConfig(),
@@ -296,6 +315,11 @@ async function requireAuth(req, res, next) {
     try {
         const user = await userFromToken(auth.bearer(req));
         if (!user) return res.status(401).json({ error: 'Sign in required' });
+        // Last activity, for the dormant-account rule. At most one write an hour.
+        const hourAgo = new Date(Date.now() - 3600 * 1000).toISOString();
+        if (!user.last_seen_at || user.last_seen_at < hourAgo) {
+            db().prepare('UPDATE users SET last_seen_at = ? WHERE id = ?').run(nowIso(), user.id);
+        }
         req.user = user;
         next();
     } catch (e) {
@@ -337,6 +361,27 @@ app.get('/api/me', requireAuth, (req, res) => {
 app.post('/api/me/logout', requireAuth, (req, res) => {
     db().prepare('UPDATE users SET is_online = 0 WHERE id = ?').run(req.user.id);
     res.json({ success: true });
+});
+
+// Permanently delete your account and everything in it. Open to waitlisted users too.
+async function deleteAccount(user) {
+    const { activeNets } = account.deleteUserData(db(), user.id);
+    for (const netId of activeNets) {
+        cfVoice.leaveRoom(netId, user.id).catch(() => {});
+        broadcastToNet(netId, 'net:participant:leave', { userId: user.id });
+    }
+    wss.clients.forEach(c => { if (c.user?.id === user.id) c.close(4401, 'account deleted'); });
+    return auth.deleteAuthAccount(user.auth_subject).catch(err => {
+        console.error('[account] sign-in account delete failed:', err.message);
+        return false;
+    });
+}
+
+app.delete('/api/me', requireAuth, async (req, res) => {
+    if (req.body?.confirm !== 'DELETE') return res.status(400).json({ error: 'Send {"confirm":"DELETE"} to delete your account' });
+    const signInDeleted = await deleteAccount(req.user);
+    console.log(`[account] deleted user ${req.user.id}${signInDeleted ? '' : ' (sign-in account NOT deleted)'}`);
+    res.json({ deleted: true, signInDeleted });
 });
 
 app.post('/api/va/start', requireAuth, (req, res) => {
@@ -974,6 +1019,16 @@ app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 app.get('/{*path}', (req, res) => {
     res.sendFile(path.join(staticDir, 'index.html'));
 });
+
+// Delete accounts nobody has signed in to for DORMANT_MONTHS. Runs at boot and daily.
+async function sweepDormantAccounts() {
+    for (const user of account.findDormantUsers(db())) {
+        await deleteAccount(user);
+        console.log(`[account] deleted dormant user ${user.id}`);
+    }
+}
+sweepDormantAccounts().catch(err => console.error('[account] dormant sweep failed:', err));
+setInterval(() => sweepDormantAccounts().catch(err => console.error('[account] dormant sweep failed:', err)), 24 * 3600 * 1000).unref();
 
 server.listen(PORT, () => {
     console.log(`The O Club running on http://localhost:${PORT}`);

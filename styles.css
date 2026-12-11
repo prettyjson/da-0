@@ -2365,3 +2365,14 @@ body.no-crypto .crypto-only { display: none !important; }
 .audience-flags { display: flex; flex-wrap: wrap; gap: 14px; font-size: 11px; color: #888; }
 .audience-flags label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .audience-flags input:disabled + * , .audience-flags label:has(input:disabled) { color: #444; cursor: not-allowed; }
+
+/* Policy links and account deletion */
+.legal-note { margin-top: 14px; text-align: center; font-size: 12px; line-height: 1.5; color: #aaa; text-transform: none; }
+.legal-note a, .legal-links a { color: #00ff41; }
+.legal-links { margin-top: 12px; text-align: center; font-size: 12px; color: #888; }
+.btn-danger-link {
+    display: block; width: 100%; margin-top: 10px; padding: 8px;
+    background: none; border: 1px solid #662222; color: #ff5555;
+    font-family: inherit; font-size: 11px; cursor: pointer;
+}
+.btn-danger-link:hover { border-color: #ff5555; background: rgba(255, 0, 0, 0.06); }
